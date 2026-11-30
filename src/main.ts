@@ -19,6 +19,7 @@ import { MobileGitSetupModal } from "./mobilesetup";
 import { obsidianFs, obsidianHttp } from "./obsfs";
 import { findGit, GitSetup, GitSetupModal } from "./gitsetup";
 import { GIT_VIEW, GitView } from "./gitview";
+import { NewVaultModal } from "./newvault";
 import { BaseStore, Disk, isText, Session } from "./session";
 import { FileOp, TrysteroTransport } from "./transport";
 
@@ -113,6 +114,7 @@ export default class CollabVault extends Plugin {
     this.addRibbonIcon("users", "Collab Vault : qui est là ?", () => new MembersModal(this.app, this).open());
     this.registerView(GIT_VIEW, leaf => new GitView(leaf, this));
     this.addRibbonIcon("git-branch", "Collab Vault : état de la sauvegarde git", () => void this.openGitView());
+    if (Platform.isDesktopApp) this.addRibbonIcon("folder-plus", "Collab Vault : nouveau coffre (avec dépôt GitHub)", () => void this.openNewVault());
 
     this.app.workspace.onLayoutReady(() => void this.startup());
   }
@@ -264,6 +266,33 @@ export default class CollabVault extends Plugin {
       },
       onReady: force => void this.reloadGit(force),
     }).open();
+  }
+
+  /** Assistant « Nouveau coffre » : dossier + dépôt GitHub + plugin installé, puis ouverture. */
+  async openNewVault() {
+    if (!Platform.isDesktopApp || !this.cwd) return void new Notice("La création de coffre n'est possible que sur ordinateur.");
+    const bin = await findGit(this.settings.gitPath || undefined);
+    if (!bin) {
+      return this.noticeWithButton("Collab Vault : il faut git pour créer un coffre sauvegardé.", "Installer / configurer git", () =>
+        this.openGitSetup(),
+      );
+    }
+    const path = require("path") as typeof import("path");
+    const s = this.settings;
+    new NewVaultModal(
+      this.app,
+      {
+        gitBin: bin,
+        pluginDir: path.join(this.cwd, this.manifest.dir ?? ""),
+        pluginRel: this.manifest.dir ?? ".obsidian/plugins/collab-vault",
+        ignored: this.ignored(),
+        // Réglages personnels seulement (pas de jeton ni de dépôt de téléphone).
+        settings: { name: s.name, color: s.color, gitPath: s.gitPath, delaySeconds: s.delaySeconds, commitMessage: s.commitMessage },
+        identity: await new GitSetup(bin, this.cwd).identity(),
+        newRoom: () => ({ room: randomId(12), secret: randomId(24) }),
+      },
+      path.dirname(this.cwd),
+    ).open();
   }
 
   private async openMobileGitSetup() {
@@ -787,7 +816,16 @@ export default class CollabVault extends Plugin {
       },
     });
     this.addCommand({ id: "git-setup", name: "Configurer git et la connexion GitHub", callback: () => this.openGitSetup() });
-    this.addCommand({ id: "git-view", name: "Afficher l'état de la sauvegarde git", callback: () => void this.openGitView() });
+    this.addCommand({
+      id: "new-vault",
+      name: "Créer un nouveau coffre (avec dépôt GitHub)",
+      checkCallback: checking => {
+        if (!Platform.isDesktopApp) return false;
+        if (!checking) void this.openNewVault();
+        return true;
+      },
+    });
+    this.addCommand({ id: "git-view",name: "Afficher l'état de la sauvegarde git", callback: () => void this.openGitView() });
     this.addCommand({
       id: "sync-now",
       name: "Commit & push maintenant",
@@ -1011,6 +1049,12 @@ class SettingsTab extends PluginSettingTab {
             : "Git n'est pas prêt sur cet ordinateur.",
       )
       .addButton(b => b.setButtonText("Ouvrir l'assistant").setCta().onClick(() => this.plugin.openGitSetup()));
+    if (Platform.isDesktopApp) {
+      new Setting(containerEl)
+        .setName("Nouveau coffre")
+        .setDesc("Crée un nouveau coffre avec son dépôt GitHub, Collab Vault déjà installé, puis l'ouvre.")
+        .addButton(b => b.setButtonText("Créer un coffre").onClick(() => void this.plugin.openNewVault()));
+    }
     new Setting(containerEl)
       .setName("Délai avant commit (secondes)")
       .setDesc("Attend ce délai sans nouvelle modification avant de commit/push.")

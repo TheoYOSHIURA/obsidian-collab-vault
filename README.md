@@ -38,6 +38,9 @@ Palette de commandes → **« Collab Vault : Configurer git et la connexion GitH
 
 Être connecté dans GitHub Desktop ne suffit pas : le plugin utilise la commande `git` de l'ordinateur.
 
+### Créer un nouveau coffre d'un coup
+Bouton **dossier +** dans la barre latérale (ou commande **« Créer un nouveau coffre (avec dépôt GitHub) »**, ou bouton dans les réglages). Choisis un nom et un dossier : le plugin crée le dépôt GitHub (privé par défaut) avec le compte connecté sur l'ordinateur, crée le dossier avec Collab Vault déjà installé et activé (tes réglages : nom, couleur, git), active la collaboration, fait le premier commit, l'envoie sur GitHub puis ouvre le coffre dans une nouvelle fenêtre. Il faut que l'assistant git ait déjà été fait une fois sur cet ordinateur.
+
 ### Sur téléphone (Android, iPhone)
 Le programme `git` n'existe pas sur téléphone : le plugin utilise un git écrit en JavaScript (isomorphic-git) et un **jeton GitHub**.
 

@@ -4,3 +4,4 @@ export class Modal {}
 export class Notice {}
 export class Setting {}
 export class App {}
+export const requestUrl = async (_: unknown): Promise<any> => ({});

@@ -13,7 +13,7 @@ interface RunResult {
   err: string;
 }
 
-function run(bin: string, args: string[], opts: { cwd?: string; input?: string; quiet?: boolean; timeoutMs?: number } = {}): Promise<RunResult> {
+export function run(bin: string, args: string[], opts: { cwd?: string; input?: string; quiet?: boolean; timeoutMs?: number } = {}): Promise<RunResult> {
   return new Promise(resolve => {
     let done = false;
     const env = opts.quiet ? { ...process.env, ...QUIET_ENV } : { ...process.env, GIT_TERMINAL_PROMPT: "0" };
@@ -282,7 +282,7 @@ export class GitSetup {
   }
 }
 
-const lastLine = (s: string) => s.trim().split("\n").pop() || "erreur inconnue";
+export const lastLine = (s: string) => s.trim().split("\n").pop() || "erreur inconnue";
 
 /** Fenêtre d'assistant : un état par étape, avec un bouton pour chaque problème. */
 export class GitSetupModal extends Modal {
