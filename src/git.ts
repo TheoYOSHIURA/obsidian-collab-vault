@@ -4,6 +4,10 @@
 const node = <T>(m: string): T => require(m);
 const cp = () => node<typeof import("child_process")>("child_process");
 const fsm = () => node<typeof import("fs")>("fs");
+import type { Conflict } from "./conflicts";
+
+/** Écrit (ou supprime si null) un fichier du coffre : fourni par le plugin (API du coffre, corbeille). */
+export type WriteFile = (path: string, data: Uint8Array | null) => Promise<void>;
 
 /** Environnement des commandes en arrière-plan : jamais de question dans un terminal invisible. */
 export const QUIET_ENV = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
@@ -67,6 +71,8 @@ export abstract class GitBase {
   private syncQueued = false;
   private queuedAlwaysPull = false;
   status = "git: ok";
+  /** Appelé quand une fusion avec GitHub a dû choisir à la place de la personne. */
+  onConflicts: (c: Conflict[]) => void = () => {};
   lastError: { message: string; at: number; auth: boolean } | null = null;
   lastOk: number | null = null;
   /** Description affichée (chemin de git, ou « git intégré »). */
@@ -85,6 +91,14 @@ export abstract class GitBase {
   abstract ensureIgnored(paths: string[]): Promise<void>;
   abstract info(): Promise<GitInfo>;
   abstract commitFiles(hash: string): Promise<Change[]>;
+  /** Contenu d'un fichier dans un commit (null s'il n'y existe pas). */
+  abstract readAt(commit: string, path: string): Promise<Uint8Array | null>;
+  /** Commit de la branche suivie sur GitHub (null si le coffre n'est pas relié). */
+  abstract upstreamOid(): Promise<string | null>;
+  /** Commit actuel du coffre. */
+  abstract headOid(): Promise<string | null>;
+  /** Branche + index alignés sur `oid`, sans toucher aux fichiers (`git reset --mixed`). */
+  protected abstract resetTo(oid: string): Promise<void>;
   protected abstract doSync(alwaysPull: boolean): Promise<void>;
   protected abstract doPull(): Promise<void>;
   protected abstract doAdopt(): Promise<void>;
@@ -156,6 +170,31 @@ export abstract class GitBase {
     }).then(() => this.sync());
   }
 
+  /**
+   * Annule des modifications pas encore sur GitHub : chaque fichier reprend sa version GitHub
+   * (supprimé s'il n'y existe pas). `all` : on revient exactement à GitHub, commits locaux compris.
+   * Les fichiers passent par `write` (API du coffre) : l'éditeur et la session suivent.
+   */
+  discard(changes: Change[] | "all", write: WriteFile, keep: (path: string) => boolean = () => false) {
+    return this.exclusive(async () => {
+      this.set("git: annulation…");
+      await this.doFetch().catch(() => {});
+      const ref = (await this.upstreamOid()) ?? (await this.headOid());
+      if (!ref) throw new Error("rien à quoi revenir : le coffre n'a encore aucune sauvegarde.");
+      let list: Change[];
+      if (changes === "all") {
+        await this.resetTo(ref);
+        list = (await this.info()).changes;
+      } else list = changes;
+      for (const c of list) {
+        if (c.kind === "R" && c.from) await write(c.from, await this.readAt(ref, c.from));
+        if (keep(c.path)) continue;
+        await write(c.path, await this.readAt(ref, c.path));
+      }
+      this.set("git: ok " + time());
+    });
+  }
+
   protected commitMessage(count: number) {
     return this.settings().commitMessage.replace("{{date}}", date()).replace("{{count}}", String(count));
   }
@@ -182,6 +221,35 @@ export class Git extends GitBase {
   }
 
   /** Sortie brute (sans trim : indispensable pour les formats -z / porcelain). */
+  /** Sortie binaire (contenu d'un fichier). */
+  runBuffer(args: string[]): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+      const env = { ...process.env, ...QUIET_ENV };
+      cp().execFile(this.bin, args, { cwd: this.cwd, env, encoding: "buffer", maxBuffer: 200 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+        if (err) reject(new Error((stderr?.toString() || err.message).trim()));
+        else resolve(stdout);
+      });
+    });
+  }
+
+  async readAt(commit: string, path: string) {
+    const exists = await this.run(["ls-tree", "--name-only", commit, "--", path]).catch(() => "");
+    if (!exists) return null;
+    return new Uint8Array(await this.runBuffer(["show", `${commit}:${path}`]));
+  }
+
+  async upstreamOid() {
+    return (await this.run(["rev-parse", "--verify", "--quiet", "@{u}"]).catch(() => "")) || null;
+  }
+
+  async headOid() {
+    return (await this.run(["rev-parse", "--verify", "--quiet", "HEAD"]).catch(() => "")) || null;
+  }
+
+  protected async resetTo(oid: string) {
+    await this.run(["reset", "--mixed", "--quiet", oid]);
+  }
+
   runRaw(args: string[]): Promise<string> {
     return new Promise((resolve, reject) => {
       const env = { ...process.env, ...QUIET_ENV };
@@ -297,29 +365,64 @@ export class Git extends GitBase {
     await this.run(["fetch", "--quiet"]);
     if ((await this.run(["rev-list", "--count", "HEAD..@{u}"])) === "0") return; // rien de nouveau
     const ahead = await this.run(["rev-list", "--count", "@{u}..HEAD"]);
+    let conflicts: Conflict[] = [];
     try {
       // Que des nouveautés côté GitHub : avance rapide. Sinon : fusion (pas de réécriture de nos commits).
       await this.run(ahead === "0" ? ["merge", "--ff-only", "--quiet", "@{u}"] : ["merge", "--no-edit", "--quiet", "@{u}"]);
       return;
     } catch (e: any) {
-      await this.run(["merge", "--abort"]).catch(() => {});
       // Une note pas encore commitée serait écrasée : git refuse sans rien toucher. On réessaie
       // au tour suivant, une fois la note commitée (la synchro commit avant de récupérer).
       if (/would be overwritten|untracked working tree files/i.test(e.message)) {
+        await this.run(["merge", "--abort"]).catch(() => {});
         console.log("[collab-vault] récupération reportée : une note est en cours d'écriture");
         return;
       }
-      console.warn("[collab-vault] fusion en conflit, on garde la version de la session", e);
+      conflicts = await this.unmerged().catch(() => []);
+      await this.run(["merge", "--abort"]).catch(() => {});
     }
     // Mêmes lignes modifiées des deux côtés : on garde notre version (notre disque = l'état de
-    // la session, le plus récent). Sinon la sauvegarde resterait bloquée.
+    // la session, le plus récent) pour que la sauvegarde ne reste jamais bloquée. La version de
+    // GitHub reste lisible dans l'historique : l'outil de conflits permet de la reprendre.
     try {
-      await this.run(["merge", "--no-edit", "--quiet", "-X", "ours", "@{u}"]);
-      this.onError("conflit avec le dépôt distant : fusion faite en gardant la version de la session.", false);
+      await this.run(["merge", "--no-commit", "--no-ff", "--quiet", "-X", "ours", "@{u}"]).catch(async e => {
+        // Supprimée d'un côté, modifiée de l'autre : -X ours ne tranche pas. On garde la
+        // version qui existe encore (jamais de perte de texte).
+        const left = await this.run(["diff", "--name-only", "--diff-filter=U", "-z"]).catch(() => "");
+        if (!left) throw e;
+        for (const p of left.split("\0").filter(Boolean)) {
+          const hasOurs = await this.run(["ls-files", "--stage", "--", p]).then(o => /\s2\t/.test(o)).catch(() => false);
+          await this.run(["checkout", hasOurs ? "--ours" : "--theirs", "--", p]);
+          await this.run(["add", "--", p]);
+        }
+      });
+      await this.run(["commit", "--no-edit", "--quiet"]);
     } catch (e: any) {
       await this.run(["merge", "--abort"]).catch(() => {});
       throw new Error("pull impossible (conflit) : " + e.message);
     }
+    if (conflicts.length) this.onConflicts(conflicts);
+  }
+
+  /** Fichiers en conflit pendant une fusion (avec de quoi relire chaque version). */
+  private async unmerged(): Promise<Conflict[]> {
+    const ours = await this.run(["rev-parse", "HEAD"]);
+    const theirs = await this.run(["rev-parse", "MERGE_HEAD"]);
+    const base = (await this.run(["merge-base", ours, theirs]).catch(() => "")) || null;
+    const stages = new Map<string, Set<number>>();
+    for (const line of (await this.runRaw(["ls-files", "-u", "-z"])).split("\0")) {
+      const m = line.match(/^\d+ [0-9a-f]+ (\d)\t(.+)$/);
+      if (!m) continue;
+      if (!stages.has(m[2])) stages.set(m[2], new Set());
+      stages.get(m[2])!.add(Number(m[1]));
+    }
+    const at = Date.now();
+    const out: Conflict[] = [];
+    for (const [path, st] of stages) {
+      const kind = !st.has(2) ? "deletedByUs" : !st.has(3) ? "deletedByThem" : /\.(md|txt|canvas|json|css|js|base|csv)$/i.test(path) ? "text" : "binary";
+      out.push({ path, kind, base, ours, theirs, at });
+    }
+    return out;
   }
 
   /** Fichiers propres à chaque machine : jamais versionnés, sinon conflits entre amis. */
@@ -335,7 +438,7 @@ export class Git extends GitBase {
     }
     for (const p of paths) {
       const tracked = await this.run(["ls-files", "--", p]).catch(() => "");
-      if (tracked) await this.run(["rm", "--cached", "-q", "--", p]).catch(() => {});
+      if (tracked) await this.run(["rm", "-r", "--cached", "-q", "--", p]).catch(() => {});
     }
   }
 

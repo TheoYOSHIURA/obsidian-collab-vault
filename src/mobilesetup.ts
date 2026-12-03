@@ -9,7 +9,7 @@ export interface MobileSetupCtx {
   name: string;
   email: string;
   /** Enregistre les réglages et branche le coffre sur le dépôt. */
-  save: (v: { repo: string; token: string; name: string; email: string }, onProgress: (s: string) => void) => Promise<void>;
+  save: (v: { repo: string; token: string; name: string; email: string; replace: boolean }, onProgress: (s: string) => void) => Promise<void>;
   disconnect: () => Promise<void>;
   connected: boolean;
 }
@@ -22,7 +22,7 @@ export class MobileGitSetupModal extends Modal {
   onOpen() {
     this.titleEl.setText("Sauvegarde git sur ce téléphone");
     const el = this.contentEl;
-    const v = { repo: this.ctx.repo, token: this.ctx.token, name: this.ctx.name, email: this.ctx.email };
+    const v = { repo: this.ctx.repo, token: this.ctx.token, name: this.ctx.name, email: this.ctx.email, replace: false };
 
     el.createEl("p", {
       text: "Seul, le téléphone envoie lui-même ses modifications sur GitHub. Dès qu'un ordinateur est dans la session, c'est lui qui sauvegarde.",
@@ -50,6 +50,28 @@ export class MobileGitSetupModal extends Modal {
       .setName("Ton nom pour les sauvegardes")
       .addText(t => t.setPlaceholder("Prénom").setValue(v.name).onChange(x => (v.name = x.trim())))
       .addText(t => t.setPlaceholder("e-mail").setValue(v.email).onChange(x => (v.email = x.trim())));
+
+    if (!this.ctx.connected) {
+      const notes = this.app.vault.getMarkdownFiles().length;
+      if (notes > 0) {
+        const s = new Setting(el)
+          .setName("Notes déjà sur ce téléphone")
+          .setDesc(
+            `Ce coffre contient déjà ${notes} note(s). « Fusionner » les garde et envoie sur GitHub celles qui manquent. ` +
+              "« Remplacer » reprend exactement les notes de GitHub : choisis-le si ce téléphone a une vieille copie du coffre " +
+              "(sinon les anciennes notes reviendraient en doublon). Les notes en trop vont à la corbeille.",
+          )
+          .addDropdown(d =>
+            d
+              .addOption("merge", "Fusionner avec GitHub")
+              .addOption("replace", "Remplacer par GitHub (recommandé)")
+              .setValue("replace")
+              .onChange(x => (v.replace = x === "replace")),
+          );
+        v.replace = true;
+        s.settingEl.addClass("cv-replace");
+      }
+    }
 
     const status = el.createDiv({ cls: "cv-muted" });
     new Setting(el)

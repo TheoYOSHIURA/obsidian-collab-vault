@@ -30,3 +30,27 @@
 .cv-git .cv-meta { padding-left: 20px; font-size: var(--font-ui-smaller); }
 .cv-git .cv-files { padding-left: 16px; }
 .cv-git .cv-link { display: inline-block; padding: 2px 4px; font-size: var(--font-ui-smaller); }
+.cv-git .cv-undo { margin-left: auto; flex-shrink: 0; padding: 0 2px; opacity: 0.5; }
+.cv-git .cv-file:hover .cv-undo { opacity: 1; }
+.cv-git .cv-conflict-card { margin-top: 8px; border: 1px solid var(--color-orange); }
+
+/* Outil de conflits */
+.cv-conflicts .cv-muted { color: var(--text-muted); font-size: var(--font-ui-small); }
+.cv-conflicts .cv-warn { color: var(--color-orange); margin: 6px 0; }
+.cv-conflicts .cv-conflict-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--background-modifier-border); }
+.cv-conflicts .cv-diff { margin: 8px 0; max-height: 60vh; overflow-y: auto; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); }
+.cv-conflicts .cv-line { white-space: pre-wrap; word-break: break-word; padding: 0 6px; }
+.cv-conflicts .cv-ctx { color: var(--text-muted); }
+.cv-conflicts .cv-skip { text-align: center; font-style: italic; padding: 2px 0; }
+.cv-conflicts .cv-block { margin: 8px 0; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); overflow: hidden; }
+.cv-conflicts .cv-sides { display: flex; flex-wrap: wrap; }
+.cv-conflicts .cv-side { flex: 1 1 240px; min-width: 0; cursor: pointer; opacity: 0.55; border-left: 3px solid transparent; }
+.cv-conflicts .cv-side.cv-picked { opacity: 1; }
+.cv-conflicts .cv-side[data-side="ours"] { background: rgba(var(--color-blue-rgb), 0.08); }
+.cv-conflicts .cv-side[data-side="ours"].cv-picked { border-left-color: var(--color-blue); }
+.cv-conflicts .cv-side[data-side="theirs"] { background: rgba(var(--color-purple-rgb), 0.08); }
+.cv-conflicts .cv-side[data-side="theirs"].cv-picked { border-left-color: var(--color-purple); }
+.cv-conflicts .cv-side-title { font-family: var(--font-interface); font-weight: var(--font-semibold); font-size: var(--font-ui-smaller); padding: 4px 6px; color: var(--text-muted); }
+.cv-conflicts .cv-side-text { padding-bottom: 6px; }
+.cv-conflicts .cv-choice { display: flex; gap: 6px; padding: 6px; flex-wrap: wrap; background: var(--background-secondary); font-family: var(--font-interface); }
+.cv-conflicts .cv-actions, .cv-modal-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-top: 10px; }

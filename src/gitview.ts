@@ -163,11 +163,31 @@ export class GitView extends ItemView {
       await p.git?.pull();
       await this.refresh(true);
     };
+    if (pending || info.ahead) {
+      const discardBtn = actions.createEl("button", { text: "Annuler mes modifs", cls: "mod-warning" });
+      discardBtn.disabled = !amLeader;
+      discardBtn.title = "Revenir exactement à la version de GitHub";
+      discardBtn.onclick = () => p.discardChanges("all");
+    }
+
+    // --- conflits à vérifier
+    const conflicts = p.settings.conflicts ?? [];
+    if (conflicts.length) {
+      const box = el.createDiv("cv-card cv-conflict-card");
+      const t = box.createDiv("cv-state cv-warn");
+      setIcon(t.createSpan("cv-icon"), "git-merge");
+      t.createSpan({ text: `${conflicts.length} conflit(s) à vérifier` });
+      box.createDiv({ cls: "cv-muted", text: "Notes modifiées ici et sur GitHub en même temps. Ta version a été gardée." });
+      for (const c of conflicts.slice(0, 5)) box.createDiv({ cls: "cv-muted", text: "• " + c.path.split("/").pop() });
+      const b = box.createEl("button", { text: "Vérifier", cls: "mod-cta" });
+      b.style.marginTop = "6px";
+      b.onclick = () => p.openConflicts();
+    }
 
     // --- fichiers pas encore sur GitHub
     const changesSec = this.section(el, `Pas encore sur GitHub (${pending})`, "upload-cloud");
     if (!pending) changesSec.createDiv({ cls: "cv-muted cv-pad", text: "Rien en attente." });
-    for (const c of info.changes.slice(0, 200)) this.fileRow(changesSec, c);
+    for (const c of info.changes.slice(0, 200)) this.fileRow(changesSec, c, amLeader);
     if (pending > 200) changesSec.createDiv({ cls: "cv-muted cv-pad", text: `… et ${pending - 200} autres` });
 
     // --- historique
@@ -215,13 +235,21 @@ export class GitView extends ItemView {
     return sec;
   }
 
-  private fileRow(parent: HTMLElement, c: Change) {
+  private fileRow(parent: HTMLElement, c: Change, undo = false) {
     const row = parent.createDiv({ cls: "cv-file", attr: { "aria-label": KIND_LABEL[c.kind] } });
     row.createSpan({ cls: `cv-kind cv-kind-${c.kind === "?" ? "N" : c.kind}`, text: c.kind === "?" ? "N" : c.kind });
     const name = c.path.split("/").pop()!;
     const dir = c.path.slice(0, c.path.length - name.length);
     row.createSpan({ cls: "cv-name", text: name });
     if (dir || c.from) row.createSpan({ cls: "cv-dir", text: c.from ? `← ${c.from}` : dir });
+    if (undo) {
+      const u = row.createSpan({ cls: "cv-undo clickable-icon", attr: { "aria-label": "Annuler ce changement (version GitHub)" } });
+      setIcon(u, "undo-2");
+      u.onclick = e => {
+        e.stopPropagation();
+        this.plugin.discardChanges([c]);
+      };
+    }
     row.onclick = () => {
       const f = this.app.vault.getAbstractFileByPath(c.path);
       if (f instanceof TFile) void this.app.workspace.getLeaf(false).openFile(f);
