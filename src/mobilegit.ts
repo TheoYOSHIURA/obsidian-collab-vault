@@ -3,7 +3,7 @@
 import { Buffer } from "buffer";
 import git, { TREE, Errors, type HttpClient } from "isomorphic-git";
 import { GitBase, GitSettings, GitInfo, Change, Commit } from "./git";
-import { merge3 } from "./session";
+import { type Conflict, asText, mergePreferOurs } from "./conflicts";
 
 // isomorphic-git utilise Buffer, absent des WebView Android.
 (globalThis as any).Buffer ??= Buffer;
@@ -183,7 +183,8 @@ export class MobileGit extends GitBase {
       await fs.promises.writeFile(file, current + sep + "# Collab Vault : réglages propres à chaque machine\n" + missing.join("\n") + "\n", "utf8");
     }
     const tracked = await git.listFiles({ fs, dir }).catch(() => [] as string[]);
-    const globs = paths.map(p => new RegExp("^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*") + "$"));
+    // « dossier/ » : tout ce qu'il contient ; « * » : n'importe quel nom dans un dossier.
+    const globs = paths.map(p => new RegExp("^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*") + (p.endsWith("/") ? "" : "$")));
     for (const f of tracked) if (globs.some(g => g.test(f))) await git.remove({ fs, dir, filepath: f, cache: this.cache });
   }
 
@@ -257,31 +258,163 @@ export class MobileGit extends GitBase {
     }
   }
 
-  /** Récupère le distant et fusionne. En cas de conflit sur une ligne, notre version (la session) gagne. */
+  /**
+   * Récupère le distant et fusionne. Fusion faite ici, fichier par fichier, plutôt qu'avec
+   * git.merge : celui-ci refuse les cas « supprimé d'un côté, modifié de l'autre », et la synchro
+   * du téléphone restait alors bloquée pour toujours. Règles (comme sur ordinateur) :
+   * lignes en conflit → notre version ; supprimé d'un côté et modifié de l'autre → on garde la
+   * version qui existe (jamais de perte). Chaque cas tranché est signalé pour l'outil de conflits.
+   */
   private async fetchAndMerge(branch: string) {
     const b = this.base;
     this.set("git: pull…");
     await this.fetchBranch(branch);
-    const { behind } = await this.aheadBehind(branch);
-    if (!behind) return;
-    const author = this.o.author();
-    let conflicts = 0;
-    await git.merge({
-      fs: b.fs,
-      dir: b.dir,
+    const { behind, remoteOid } = await this.aheadBehind(branch);
+    if (!behind || !remoteOid) return;
+    const ours = await git.resolveRef({ fs: b.fs, dir: b.dir, ref: `refs/heads/${branch}` });
+    const { ahead } = await this.aheadBehind(branch);
+    let target = remoteOid;
+    const conflicts: Conflict[] = [];
+    if (ahead) {
+      const [base] = await git.findMergeBase({ fs: b.fs, dir: b.dir, oids: [ours, remoteOid], cache: this.cache });
+      const tree = await this.mergeTrees(base ?? null, ours, remoteOid, conflicts);
+      const author = this.o.author();
+      target = await git.commit({
+        fs: b.fs,
+        dir: b.dir,
+        cache: this.cache,
+        message: `Fusion de origin/${branch}`,
+        author,
+        tree,
+        parent: [ours, remoteOid],
+        noUpdateBranch: true,
+      });
+    }
+    // Les fichiers changent sur le disque d'abord (seulement ceux qui diffèrent), puis la branche avance.
+    for (const f of await this.changedBetween(ours, target)) await this.writeWorkdir(f, await this.readAt(target, f));
+    await git.writeRef({ fs: b.fs, dir: b.dir, ref: `refs/heads/${branch}`, value: target, force: true });
+    await this.mixedReset(target);
+    if (conflicts.length) this.onConflicts(conflicts);
+  }
+
+  /** Écrit un fichier du coffre (ou le supprime si null), dossiers parents compris. */
+  private async writeWorkdir(path: string, data: Uint8Array | null) {
+    const fs = this.o.fs.promises;
+    const full = `${this.o.dir.replace(/\/+$/, "")}/${path}`;
+    if (!data) return void (await fs.unlink(full).catch(() => {}));
+    const parts = full.split("/");
+    for (let i = 2; i < parts.length; i++) {
+      const d = parts.slice(0, i).join("/");
+      if (d && !(await exists(this.o.fs, d))) await fs.mkdir(d).catch(() => {});
+    }
+    await fs.writeFile(full, data);
+  }
+
+  /** Chemins dont le contenu diffère entre deux commits. */
+  private async changedBetween(a: string, b: string): Promise<string[]> {
+    const out: string[] = [];
+    await git.walk({
+      fs: this.o.fs,
+      dir: this.o.dir,
       cache: this.cache,
-      ours: branch,
-      theirs: `remotes/origin/${branch}`,
-      author,
-      message: `Fusion de origin/${branch}`,
-      mergeDriver: ({ contents: [base, ours, theirs] }) => {
-        const m = merge3(ours, base, theirs);
-        if (!m.clean) conflicts++;
-        return { cleanMerge: true, mergedText: m.clean ? m.text : ours };
+      trees: [TREE({ ref: a }), TREE({ ref: b })],
+      map: async (filepath, [x, y]) => {
+        if (filepath === ".") return true;
+        const tx = x ? await x.type() : null;
+        const ty = y ? await y.type() : null;
+        if (tx === "tree" || ty === "tree") {
+          if ((x ? await x.oid() : null) === (y ? await y.oid() : null)) return null; // dossier identique
+          return true;
+        }
+        if ((x ? await x.oid() : null) !== (y ? await y.oid() : null)) out.push(filepath);
+        return null;
       },
     });
-    await git.checkout({ ...b, ref: branch });
-    if (conflicts) this.onError(`conflit avec le dépôt distant (${conflicts} fichier(s)) : fusion faite en gardant la version de la session.`, false);
+    return out;
+  }
+
+  /** Fusion à trois des arbres, fichier par fichier. Renvoie l'oid de l'arbre fusionné. */
+  private async mergeTrees(base: string | null, ours: string, theirs: string, conflicts: Conflict[]): Promise<string> {
+    const { fs, dir } = this.o;
+    type Entry = { oid: string; mode: string } | null;
+    const files = new Map<string, [Entry, Entry, Entry]>();
+    const trees = base ? [TREE({ ref: base }), TREE({ ref: ours }), TREE({ ref: theirs })] : [TREE({ ref: ours }), TREE({ ref: theirs })];
+    await git.walk({
+      fs,
+      dir,
+      cache: this.cache,
+      trees,
+      map: async (filepath, entries) => {
+        if (filepath === ".") return true;
+        const all = base ? entries : [null, ...entries];
+        const info: Entry[] = [];
+        let anyTree = false;
+        for (const e of all) {
+          const t = e ? await e.type() : null;
+          if (t === "tree") anyTree = true;
+          info.push(e && t === "blob" ? { oid: await e.oid(), mode: (await e.mode()).toString(8) } : null);
+        }
+        if (anyTree) {
+          // Dossier identique des deux côtés, ou inchangé chez l'un : pas besoin d'y descendre.
+          return true;
+        }
+        files.set(filepath, info as [Entry, Entry, Entry]);
+        return null;
+      },
+    });
+    const result = new Map<string, { oid: string; mode: string }>();
+    const read = async (oid: string) => (await git.readBlob({ fs, dir, oid, cache: this.cache })).blob;
+    const at = Date.now();
+    for (const [path, [a, o, t]] of files) {
+      const same = (x: Entry, y: Entry) => (x?.oid ?? null) === (y?.oid ?? null);
+      let pick: Entry;
+      if (same(o, t)) pick = o;
+      else if (same(a, o)) pick = t;
+      else if (same(a, t)) pick = o;
+      else if (!o || !t) {
+        // supprimé d'un côté, modifié de l'autre : on garde la version qui existe
+        pick = o ?? t;
+        conflicts.push({ path, kind: o ? "deletedByThem" : "deletedByUs", base, ours, theirs, at });
+      } else {
+        const ot = asText(await read(o.oid));
+        const tt = asText(await read(t.oid));
+        const at_ = a ? asText(await read(a.oid)) : "";
+        if (ot === null || tt === null || at_ === null) {
+          pick = o;
+          conflicts.push({ path, kind: "binary", base, ours, theirs, at });
+        } else {
+          const m = mergePreferOurs(ot, at_, tt);
+          if (!m.clean) conflicts.push({ path, kind: "text", base, ours, theirs, at });
+          const oid = await git.writeBlob({ fs, dir, blob: new TextEncoder().encode(m.text) });
+          pick = { oid, mode: o.mode };
+        }
+      }
+      if (pick) result.set(path, pick);
+    }
+    return this.writeTrees(result);
+  }
+
+  /** Construit les arbres git (dossiers imbriqués) à partir de la liste des fichiers. */
+  private async writeTrees(files: Map<string, { oid: string; mode: string }>): Promise<string> {
+    const { fs, dir } = this.o;
+    type Node = { files: Map<string, { oid: string; mode: string }>; dirs: Map<string, Node> };
+    const root: Node = { files: new Map(), dirs: new Map() };
+    for (const [path, f] of files) {
+      const parts = path.split("/");
+      let n = root;
+      for (const d of parts.slice(0, -1)) {
+        if (!n.dirs.has(d)) n.dirs.set(d, { files: new Map(), dirs: new Map() });
+        n = n.dirs.get(d)!;
+      }
+      n.files.set(parts[parts.length - 1], f);
+    }
+    const write = async (n: Node): Promise<string> => {
+      const tree: { mode: string; path: string; oid: string; type: "blob" | "tree" }[] = [];
+      for (const [name, f] of n.files) tree.push({ mode: f.mode.padStart(6, "0"), path: name, oid: f.oid, type: "blob" });
+      for (const [name, d] of n.dirs) tree.push({ mode: "040000", path: name, oid: await write(d), type: "tree" });
+      return git.writeTree({ fs, dir, tree });
+    };
+    return write(root);
   }
 
   protected doSync(alwaysPull: boolean) {
@@ -366,6 +499,29 @@ export class MobileGit extends GitBase {
         pushed: remoteSet.has(c.oid),
       }));
     return { branch, upstream: remoteOid ? `origin/${branch}` : null, ahead, behind, changes, log };
+  }
+
+  async readAt(commit: string, path: string) {
+    try {
+      return (await git.readBlob({ fs: this.o.fs, dir: this.o.dir, oid: commit, filepath: path, cache: this.cache })).blob;
+    } catch {
+      return null;
+    }
+  }
+
+  async upstreamOid() {
+    const branch = await this.branch();
+    return git.resolveRef({ fs: this.o.fs, dir: this.o.dir, ref: `refs/remotes/origin/${branch}` }).catch(() => null);
+  }
+
+  async headOid() {
+    return git.resolveRef({ fs: this.o.fs, dir: this.o.dir, ref: "HEAD" }).catch(() => null);
+  }
+
+  protected async resetTo(oid: string) {
+    const branch = await this.branch();
+    await git.writeRef({ fs: this.o.fs, dir: this.o.dir, ref: `refs/heads/${branch}`, value: oid, force: true });
+    await this.mixedReset(oid);
   }
 
   async commitFiles(hash: string): Promise<Change[]> {

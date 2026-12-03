@@ -90,9 +90,11 @@ async function main() {
     sh("git commit -qam pc4 && git push -q", pc);
     fs.writeFileSync(`${phone}/b.md`, "conflit version téléphone\n");
     errors.length = 0;
+    const conflicts: string[] = [];
+    g.onConflicts = c => conflicts.push(...c.map(x => x.path));
     await g.sync(true);
     check("conflit : la version locale gagne", fs.readFileSync(`${phone}/b.md`, "utf8") === "conflit version téléphone\n");
-    check("conflit : signalé, puis poussé", errors.some(e => e.includes("conflit")) && sh("git show main:b.md", path.join(ROOT, "remote.git")) === "conflit version téléphone");
+    check("conflit : signalé, puis poussé", conflicts.includes("b.md") && sh("git show main:b.md", path.join(ROOT, "remote.git")) === "conflit version téléphone");
     check("pas d'erreur bloquante", g.lastError === null, g.lastError);
 
     // Panneau git

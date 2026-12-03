@@ -13,7 +13,9 @@ import {
   TFolder,
 } from "obsidian";
 import { EditorBinder } from "./editor";
-import { Git, GitBase } from "./git";
+import { Change, Git, GitBase } from "./git";
+import { addConflicts, type Conflict } from "./conflicts";
+import { ConflictListModal, type ConflictCtx } from "./conflictview";
 import { MobileGit } from "./mobilegit";
 import { MobileGitSetupModal } from "./mobilesetup";
 import { obsidianFs, obsidianHttp } from "./obsfs";
@@ -48,6 +50,8 @@ interface Settings {
   authorEmail: string;
   /** L'assistant git a déjà été proposé pour ce coffre (on ne le propose qu'une fois). */
   gitSetupOffered: boolean;
+  /** Conflits avec GitHub pas encore vérifiés (propres à cet appareil). */
+  conflicts: Conflict[];
 }
 
 interface RoomConfig {
@@ -95,6 +99,7 @@ export default class CollabVault extends Plugin {
         authorName: "",
         authorEmail: "",
         gitSetupOffered: false,
+        conflicts: [],
       },
       await this.loadData(),
     );
@@ -164,6 +169,8 @@ export default class CollabVault extends Plugin {
       ".obsidian/workspace-mobile.json",
       // Créé quand on ouvre par erreur le dossier .obsidian comme un coffre.
       ".obsidian/.obsidian/",
+      // Corbeille d'Obsidian : propre à chaque appareil (sinon les notes jetées reviennent en doublon).
+      ".trash/",
       `${this.manifest.dir}/data.json`,
       `${this.manifest.dir}/base-*.json`,
     ];
@@ -180,8 +187,14 @@ export default class CollabVault extends Plugin {
     ] as const;
   }
 
+  /** Branche les callbacks communs (conflits) sur un moteur git. */
+  private wire<G extends GitBase>(g: G): G {
+    g.onConflicts = list => void this.recordConflicts(list);
+    return g;
+  }
+
   private mobileGit() {
-    return new MobileGit(
+    return this.wire(new MobileGit(
       {
         fs: obsidianFs(this.app),
         http: obsidianHttp,
@@ -193,7 +206,7 @@ export default class CollabVault extends Plugin {
         }),
       },
       ...this.gitCallbacks(),
-    );
+    ));
   }
 
   async initGit(): Promise<string | null> {
@@ -214,7 +227,7 @@ export default class CollabVault extends Plugin {
       await this.saveData(this.settings);
     }
     if (!bin) return null;
-    const git = new Git(this.cwd, bin, ...this.gitCallbacks());
+    const git = this.wire(new Git(this.cwd, bin, ...this.gitCallbacks()));
     if (await git.isRepo()) {
       this.git = git;
       await git.ensureIgnored(this.ignored());
@@ -310,6 +323,13 @@ export default class CollabVault extends Plugin {
         const mg = this.mobileGit();
         await mg.connect(v.repo, onProgress);
         await mg.ensureIgnored(this.ignored());
+        if (v.replace) {
+          // Vieille copie sur le téléphone : on reprend exactement les notes de GitHub (pas de doublons).
+          // Les réglages propres au téléphone (.obsidian) qui ne sont pas sur GitHub restent.
+          onProgress("Remplacement par les notes de GitHub…");
+          await mg.discard("all", (p, d) => this.writeVaultFile(p, d), p => p.startsWith(".obsidian/"));
+          if (mg.lastError) throw new Error(mg.lastError.message);
+        }
         this.git = null; // pour que reloadGit relance la session avec le rôle git
         await this.reloadGit();
       },
@@ -550,6 +570,106 @@ export default class CollabVault extends Plugin {
     this.wasFollower = false;
     await s?.stop();
     this.updateStatus();
+  }
+
+  // ------------------------------------------------------------------ conflits & annulation
+
+  private async recordConflicts(list: Conflict[]) {
+    this.settings.conflicts = addConflicts(this.settings.conflicts ?? [], list);
+    await this.saveData(this.settings);
+    this.refreshGitView(true);
+    const n = list.length;
+    this.noticeWithButton(
+      `Collab Vault : ${n} note(s) modifiée(s) ici et sur GitHub en même temps. Ta version a été gardée.`,
+      "Vérifier",
+      () => this.openConflicts(),
+    );
+  }
+
+  conflictCtx(): ConflictCtx {
+    return {
+      git: this.git!,
+      readNow: p => this.readVaultFile(p),
+      write: async (p, d) => {
+        await this.writeVaultFile(p, d);
+        this.scheduleGit();
+      },
+      resolved: async c => {
+        this.settings.conflicts = this.settings.conflicts.filter(x => x.path !== c.path);
+        await this.saveData(this.settings);
+        this.refreshGitView(true);
+      },
+      open: p => {
+        const f = this.app.vault.getAbstractFileByPath(normalizePath(p));
+        if (f instanceof TFile) void this.app.workspace.getLeaf(false).openFile(f);
+      },
+    };
+  }
+
+  openConflicts() {
+    if (!this.git) return void new Notice("Collab Vault : la sauvegarde git n'est pas active ici.");
+    new ConflictListModal(this.app, this.conflictCtx(), () => this.settings.conflicts).open();
+  }
+
+  /** Annule des modifs pas encore sur GitHub (après confirmation). */
+  discardChanges(changes: Change[] | "all") {
+    const git = this.git;
+    if (!git) return;
+    if (!this.isGitLeader())
+      return void new Notice("Collab Vault : pendant la session, seul le responsable git peut annuler des modifications.");
+    const one = changes !== "all" && changes.length === 1 ? changes[0] : null;
+    const text =
+      changes === "all"
+        ? "Toutes tes modifications pas encore envoyées sur GitHub vont être annulées : chaque note reprend sa version GitHub, et les notes créées depuis vont à la corbeille."
+        : one?.kind === "?" || one?.kind === "A"
+          ? `« ${one.path} » n'existe pas sur GitHub : elle va aller à la corbeille.`
+          : `« ${one?.path ?? changes.length + " fichier(s)"} » va reprendre sa version GitHub.`;
+    const yes = changes === "all" ? "Tout annuler" : "Annuler ce changement";
+    new ConfirmModal(this.app, "Annuler des modifications", text, () => void (async () => {
+      if (this.gitTimer) window.clearTimeout(this.gitTimer);
+      this.gitDueAt = null;
+      await git.discard(changes, (p, d) => this.writeVaultFile(p, d));
+      if (!git.lastError) new Notice("Collab Vault : modifications annulées ✅");
+      if (changes === "all") this.settings.conflicts = [];
+      await this.saveData(this.settings);
+      this.scheduleGit();
+      this.refreshGitView(true);
+    })(), yes, true).open();
+  }
+
+  async readVaultFile(path: string): Promise<Uint8Array | null> {
+    const a = this.app.vault.adapter;
+    const p = normalizePath(path);
+    if (!(await a.exists(p))) return null;
+    return new Uint8Array(await a.readBinary(p));
+  }
+
+  /**
+   * Écrit une note par l'API du coffre (l'éditeur ouvert et la session suivent), ou la met à la
+   * corbeille si `data` est null (récupérable, jamais une suppression définitive).
+   */
+  async writeVaultFile(path: string, data: Uint8Array | null) {
+    const vault = this.app.vault;
+    const a = vault.adapter;
+    const p = normalizePath(path);
+    const f = vault.getAbstractFileByPath(p);
+    if (!data) {
+      if (f) await this.app.fileManager.trashFile(f);
+      else if (await a.exists(p)) await a.trashLocal(p);
+      return;
+    }
+    const buf = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+    const text = isText(p) ? new TextDecoder().decode(data) : null;
+    if (f instanceof TFile) {
+      if (text !== null) await vault.modify(f, text);
+      else await vault.modifyBinary(f, buf);
+      return;
+    }
+    const dir = p.split("/").slice(0, -1).join("/");
+    if (dir && !(await a.exists(dir))) await a.mkdir(dir);
+    if (p.split("/").some(seg => seg.startsWith("."))) await a.writeBinary(p, buf);
+    else if (text !== null) await vault.create(p, text);
+    else await vault.createBinary(p, buf);
   }
 
   // ------------------------------------------------------------------ rôles & git
@@ -826,6 +946,12 @@ export default class CollabVault extends Plugin {
       },
     });
     this.addCommand({ id: "git-view",name: "Afficher l'état de la sauvegarde git", callback: () => void this.openGitView() });
+    this.addCommand({ id: "conflicts", name: "Vérifier les conflits avec GitHub", callback: () => this.openConflicts() });
+    this.addCommand({
+      id: "discard",
+      name: "Annuler mes modifications (revenir à la version GitHub)",
+      callback: () => this.discardChanges("all"),
+    });
     this.addCommand({
       id: "sync-now",
       name: "Commit & push maintenant",

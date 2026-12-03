@@ -20,7 +20,8 @@ Tu peux utiliser **seulement la sauvegarde** (un coffre perso sauvegardé sur Gi
 ### Ce que ça fait
 - **Commit et push automatiques** 30 s après ta dernière modification.
 - **Pull toutes les 2 min**, et au démarrage d'Obsidian : tu récupères ce que les autres appareils ont envoyé.
-- En cas de conflit avec GitHub, la fusion garde ta version pour les lignes en conflit, pour que la sauvegarde ne reste jamais bloquée.
+- En cas de conflit avec GitHub, la fusion garde ta version pour les lignes en conflit, pour que la sauvegarde ne reste jamais bloquée. Une note supprimée d'un côté et modifiée de l'autre est gardée (jamais de perte). Chaque conflit est noté : voir [Conflits](#conflits).
+- Le dossier `.trash/` (corbeille d'Obsidian) n'est pas versionné : chaque appareil a la sienne.
 - Les fichiers propres à chaque appareil ne sont **jamais versionnés** : `.obsidian/workspace.json`, `workspace-mobile.json` et les réglages du plugin (`data.json`, `base-*.json`). Le plugin les ajoute au `.gitignore` tout seul.
 
 ### Sur ordinateur (Windows, Mac, Linux)
@@ -47,8 +48,21 @@ Le programme `git` n'existe pas sur téléphone : le plugin utilise un git écri
 Réglages de Collab Vault → **« Ouvrir l'assistant »** : indique l'adresse du dépôt **qui contient tes notes** (pas celle du plugin), le jeton, ton nom et ton e-mail.
 
 - **Créer le jeton** : github.com → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token. « Repository access » : *Only select repositories* → le dépôt du coffre. « Permissions » : **Contents : Read and write**. Pour un dépôt d'organisation, choisis l'organisation comme « Resource owner ».
-- Le plugin relie le coffre au dépôt **sans écraser les notes déjà présentes** et récupère les fichiers manquants. Il utilise la branche par défaut du dépôt (`main`, `master`…).
+- Si le téléphone a déjà des notes, l'assistant demande : **Remplacer par GitHub** (recommandé : reprend exactement les notes du dépôt, les notes en trop vont à la corbeille, pas de doublons venant d'une vieille copie) ou **Fusionner** (garde les notes du téléphone et envoie sur GitHub celles qui manquent). Les réglages propres au téléphone (`.obsidian`) ne sont pas touchés. Il utilise la branche par défaut du dépôt (`main`, `master`…).
 - Le jeton reste dans les réglages du plugin, sur le téléphone. Il n'est jamais versionné.
+
+### Conflits
+Quand une note a été modifiée ici et sur GitHub en même temps, une notification propose **Vérifier** (aussi : carte orange du panneau git, ou commande **« Vérifier les conflits avec GitHub »**). Pour chaque note :
+- les passages modifiés des deux côtés s'affichent côte à côte, **Ma version** / **Version GitHub** ;
+- un clic par passage : **Garder la mienne**, **Prendre GitHub** ou **Garder les deux**, puis **Appliquer mes choix** ;
+- ou d'un coup : **Tout garder à moi** (ce que la sauvegarde a déjà fait) ou **Tout prendre de GitHub** ;
+- note supprimée d'un côté : **Garder la note** ou **La supprimer** ; image/PDF : la mienne ou celle de GitHub.
+
+Ne rien faire est sans danger : ta version est déjà sauvegardée, et celle de GitHub reste dans l'historique.
+
+### Annuler ses modifications
+- **Un fichier** : icône ↶ à côté du fichier, dans « Pas encore sur GitHub ».
+- **Tout** : bouton **Annuler mes modifs** du panneau git, ou commande **« Annuler mes modifications (revenir à la version GitHub) »**. Chaque note reprend sa version GitHub, les commits pas encore envoyés sont abandonnés, et les notes créées depuis vont à la corbeille (récupérables).
 
 ### Voir où en est la sauvegarde
 Icône « branche » du ruban, ou **« Afficher l'état de la sauvegarde git »** : état (à jour, en attente avec compte à rebours, erreur), qui sauvegarde, fichiers pas encore sur GitHub, historique (clic sur un commit → fichiers modifiés, lien GitHub). Boutons **Commit & push** et **Récupérer**.
