@@ -659,10 +659,37 @@ export class Session {
 type AwChange = { added: number[]; updated: number[]; removed: number[] };
 
 /** Fusion à trois par lignes. Les modifications identiques des deux côtés ne sont pas des conflits. */
+/**
+ * Au-delà, on ne fusionne pas ligne à ligne : diff3 est quadratique, et un gros fichier
+ * généré (main.js d'un plugin, 45 000 lignes) bloquait le téléphone de longues minutes.
+ */
+const MERGE_MAX_LINES = 4000;
+
 export function merge3(local: string, base: string, remote: string): { clean: boolean; text: string } {
-  const regions = diff3Merge(local, base, remote, { excludeFalseConflicts: true, stringSeparator: /\n/ });
-  if (regions.some(r => r.conflict)) return { clean: false, text: remote };
-  return { clean: true, text: regions.flatMap(r => r.ok ?? []).join("\n") };
+  if (local === remote) return { clean: true, text: local };
+  if (local === base) return { clean: true, text: remote };
+  if (remote === base) return { clean: true, text: local };
+  const l = local.split("\n");
+  const b = base.split("\n");
+  const r = remote.split("\n");
+  // Lignes identiques partout au début et à la fin : hors de la fusion (même résultat, bien plus rapide).
+  const min = Math.min(l.length, b.length, r.length);
+  let pre = 0;
+  while (pre < min && l[pre] === b[pre] && b[pre] === r[pre]) pre++;
+  let suf = 0;
+  while (
+    suf < min - pre &&
+    l[l.length - 1 - suf] === b[b.length - 1 - suf] &&
+    b[b.length - 1 - suf] === r[r.length - 1 - suf]
+  ) suf++;
+  const lm = l.slice(pre, l.length - suf);
+  const bm = b.slice(pre, b.length - suf);
+  const rm = r.slice(pre, r.length - suf);
+  if (Math.max(lm.length, bm.length, rm.length) > MERGE_MAX_LINES) return { clean: false, text: remote };
+  const regions = diff3Merge(lm, bm, rm, { excludeFalseConflicts: true });
+  if (regions.some(x => x.conflict)) return { clean: false, text: remote };
+  const mid = regions.flatMap(x => x.ok ?? []);
+  return { clean: true, text: [...l.slice(0, pre), ...mid, ...l.slice(l.length - suf)].join("\n") };
 }
 
 function conflictPath(path: string, who: string) {

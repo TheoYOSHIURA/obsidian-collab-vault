@@ -1,6 +1,7 @@
 // Tests du cœur de synchro avec un réseau et des disques simulés.
 // Lancer : npm test
-import { Session, applyDiff, isText } from "../src/session";
+import { Session, applyDiff, isText, merge3 } from "../src/session";
+import { diff3Merge } from "node-diff3";
 import * as Y from "yjs";
 import { check, sleep, failed, Hub, FakeTransport, MemDisk } from "./fakes";
 
@@ -165,6 +166,50 @@ async function main() {
     await sleep(200);
     check("un ordinateur arrive : c'est lui qui sauvegarde", tel.gitLeader()?.id === "pc" && pc2.gitLeader()?.id === "pc" && tel.host()?.id === "tel");
     await Promise.all([tel.stop(), pc2.stop()]);
+  }
+
+
+  // ---- fusion à trois : même résultat qu'avant, et rapide sur un gros fichier
+  {
+    const ref = (l: string, b: string, r: string) => {
+      const reg = diff3Merge(l, b, r, { excludeFalseConflicts: true, stringSeparator: /\n/ });
+      return reg.some(x => x.conflict) ? null : reg.flatMap(x => x.ok ?? []).join("\n");
+    };
+    let same = 0;
+    const N = 400;
+    let seed = 7;
+    const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648) % n);
+    const edit = (t: string) => {
+      const ls = t.split("\n");
+      for (let k = rnd(3) + 1; k > 0; k--) {
+        const i = rnd(ls.length + 1);
+        const op = rnd(3);
+        if (op === 0) ls.splice(i, 0, "ins" + rnd(9));
+        else if (op === 1 && ls.length > 1) ls.splice(i, 1);
+        else ls[Math.min(i, ls.length - 1)] = "mod" + rnd(9);
+      }
+      return ls.join("\n");
+    };
+    for (let n = 0; n < N; n++) {
+      const base = Array.from({ length: 6 + rnd(10) }, (_, i) => "l" + i + (rnd(4) ? "" : "x")).join("\n") + (rnd(2) ? "\n" : "");
+      const l = edit(base), r = edit(base);
+      const m = merge3(l, base, r), e = ref(l, base, r);
+      if ((m.clean ? m.text : null) === e) same++;
+      else if (same + 1 === n + 1) console.log("diff", JSON.stringify({ l, base, r, m, e }));
+    }
+    check("merge3 : même résultat que diff3 sur des fusions au hasard", same === N, N - same);
+    const big = Array.from({ length: 45000 }, (_, i) => `var x${i} = ${i};`).join("\n");
+    const t0 = Date.now();
+    merge3(big.replace("x5 =", "x5b ="), big, big + "\n// fin");
+    check("merge3 : gros fichier modifié aux deux bouts → réponse immédiate, sans blocage", Date.now() - t0 < 2000, Date.now() - t0);
+    const t2 = Date.now();
+    const near = merge3(big.replace("x20000 =", "x20000b ="), big, big.replace("x20010 =", "x20010b ="));
+    check("merge3 : gros fichier, modifs proches fusionnées vite", near.clean && near.text.includes("x20000b =") && near.text.includes("x20010b =") && Date.now() - t2 < 2000, Date.now() - t2);
+    const t1 = Date.now();
+    const lines = big.split("\n");
+    const spread = (tag: string) => lines.map((x, i) => (i % 9 === 0 ? x + tag : x)).join("\n");
+    const c = merge3(spread("//a"), big, spread("//b"));
+    check("merge3 : gros fichier modifié partout → conflit immédiat", !c.clean && Date.now() - t1 < 2000, Date.now() - t1);
   }
 
   await Promise.all([B.stop(), C.stop(), D.stop(), E.stop()]);
