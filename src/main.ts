@@ -7,6 +7,7 @@ import {
   Notice,
   Plugin,
   PluginSettingTab,
+  requestUrl,
   Setting,
   TAbstractFile,
   TFile,
@@ -22,6 +23,7 @@ import { GIT_VIEW, GitView } from "./gitview";
 import { NewVaultModal } from "./newvault";
 import { BaseStore, Disk, isText, Session } from "./session";
 import { FileOp, TrysteroTransport } from "./transport";
+import { diskVersion, installLatest, newer, UpdateIO } from "./updater";
 
 const ROOM_FILE = ".collab/room.json";
 /** Page d'invitation (GitHub Pages du dépôt, dossier docs/) : installe le plugin puis rejoint le coffre. */
@@ -48,6 +50,7 @@ interface Settings {
   authorEmail: string;
   /** L'assistant git a déjà été proposé pour ce coffre (on ne le propose qu'une fois). */
   gitSetupOffered: boolean;
+  autoUpdate: boolean;
 }
 
 interface RoomConfig {
@@ -95,6 +98,7 @@ export default class CollabVault extends Plugin {
         authorName: "",
         authorEmail: "",
         gitSetupOffered: false,
+        autoUpdate: true,
       },
       await this.loadData(),
     );
@@ -394,6 +398,71 @@ export default class CollabVault extends Plugin {
     if (this.git && this.settings.pullOnStartup) await this.git.sync(true);
     await this.startSession();
     this.updateStatus();
+
+    // Mises à jour : nouvelle version arrivée par git (vérifié chaque minute) ou release GitHub.
+    this.registerInterval(window.setInterval(() => void this.checkDiskUpdate(), 60 * 1000));
+    this.registerInterval(window.setInterval(() => void this.checkReleaseUpdate(), 6 * 60 * 60 * 1000));
+    const first = window.setTimeout(() => void this.checkReleaseUpdate(), 30 * 1000);
+    this.register(() => window.clearTimeout(first));
+  }
+
+  // ------------------------------------------------------------------ mises à jour
+
+  private updating = false;
+
+  private updateIO(): UpdateIO {
+    const adapter = this.app.vault.adapter;
+    return {
+      dir: this.manifest.dir ?? ".obsidian/plugins/collab-vault",
+      getJson: async url => (await requestUrl({ url, headers: { Accept: "application/vnd.github+json" } })).json,
+      getBytes: async url => (await requestUrl({ url })).arrayBuffer,
+      read: async path => ((await adapter.exists(path)) ? adapter.read(path) : null),
+      write: (path, data) => adapter.writeBinary(path, data),
+    };
+  }
+
+  /** Une version plus récente du plugin est sur le disque (synchro git) : on la charge. */
+  async checkDiskUpdate() {
+    if (!this.settings.autoUpdate || this.updating) return;
+    const v = await diskVersion(this.updateIO());
+    if (v && newer(v, this.manifest.version)) await this.reloadSelf(v);
+  }
+
+  async checkReleaseUpdate() {
+    if (!this.settings.autoUpdate || this.updating) return;
+    this.updating = true;
+    let v: string | null = null;
+    try {
+      v = await installLatest(this.updateIO(), this.manifest.id, this.manifest.version);
+    } catch (e) {
+      console.warn("[collab-vault] mise à jour", e);
+    } finally {
+      this.updating = false;
+    }
+    if (v) await this.reloadSelf(v);
+  }
+
+  /** Recharge le plugin (nouveau main.js) une fois les opérations git en cours terminées. */
+  private async reloadSelf(version: string) {
+    // Une seule tentative par version (partagé entre les instances successives du plugin).
+    const tried: string[] = ((window as any).__collabVaultReloads ??= []);
+    if (this.updating || tried.includes(version)) return;
+    tried.push(version);
+    this.updating = true;
+    await this.git?.idle();
+    new Notice(`Collab Vault ${version}`);
+    const plugins = (this.app as any).plugins;
+    const id = this.manifest.id;
+    // Hors du plugin : ce minuteur doit survivre au déchargement.
+    window.setTimeout(async () => {
+      try {
+        await plugins.loadManifests?.();
+        await plugins.disablePlugin(id);
+        await plugins.enablePlugin(id);
+      } catch (e) {
+        console.error("[collab-vault] rechargement", e);
+      }
+    }, 0);
   }
 
   async readRoom(): Promise<RoomConfig | null> {
@@ -1081,6 +1150,11 @@ class SettingsTab extends PluginSettingTab {
       .setName("Synchroniser au démarrage")
       .setDesc("Envoie tes modifs et récupère celles des autres avant de rejoindre la session.")
       .addToggle(t => t.setValue(s.pullOnStartup).onChange(v => { s.pullOnStartup = v; save(); }));
+
+    containerEl.createEl("h3", { text: "Plugin" });
+    new Setting(containerEl)
+      .setName("Mises à jour automatiques")
+      .addToggle(t => t.setValue(s.autoUpdate).onChange(v => { s.autoUpdate = v; save(); if (v) void this.plugin.checkReleaseUpdate(); }));
   }
 }
 

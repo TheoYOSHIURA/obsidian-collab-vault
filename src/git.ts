@@ -116,6 +116,11 @@ export abstract class GitBase {
     return this.chain;
   }
 
+  /** Se résout quand les opérations git en cours sont terminées. */
+  idle() {
+    return this.chain;
+  }
+
   /** Met à jour la vue du dépôt distant (sans toucher aux fichiers). */
   fetch() {
     return this.exclusive(() => this.doFetch(), true);

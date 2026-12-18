@@ -106,6 +106,8 @@ Quand la collaboration et la sauvegarde sont actives dans le même coffre :
 - **Téléphone, ou coffre sans le plugin** : installe **BRAT** depuis les plugins communautaires, puis ajoute le plugin beta `TheoYOSHIURA/obsidian-collab-vault`. BRAT le garde à jour. La page d'invitation fait ces étapes avec des boutons.
 - **À la main** : copie `main.js`, `manifest.json` et `styles.css` de la [dernière release](https://github.com/TheoYOSHIURA/obsidian-collab-vault/releases/latest) dans `.obsidian/plugins/collab-vault/`, puis relance Obsidian.
 
+**Mises à jour automatiques** (depuis 0.4.11, désactivables dans les réglages) : le plugin regarde la dernière release GitHub 30 s après le démarrage puis toutes les 6 h, l'installe dans `.obsidian/plugins/collab-vault/` et se recharge sans redémarrer Obsidian. Une version plus récente arrivée par la synchro git du coffre est chargée dans la minute. Il ne revient jamais à une version plus ancienne : un build de développement plus récent que la release est gardé.
+
 ## Limites connues
 
 - **Collaboration** : derrière certains réseaux très fermés (réseau d'école ou d'entreprise, NAT symétrique), la connexion directe échoue. Le plugin le signale par une notification. Il faudrait alors un serveur relais TURN, pas encore pris en charge.
@@ -122,11 +124,12 @@ npm run build   # → main.js (à copier avec manifest.json et styles.css dans .
 npm test        # synchro, modifs hors ligne, git du téléphone (serveur git HTTP local), assistant git ordinateur
 tools/e2e/scenario.sh       # test de bout en bout dans un vrai Obsidian (profil isolé, 3 coffres)
 tools/e2e/agent-writes.sh   # écritures d'un agent (ex. Claude via Agent Client) sur des notes ouvertes
+tools/e2e/auto-update.sh    # mise à jour automatique (version arrivée par git, release, réglage)
 ```
 
 `npm test` utilise une syntaxe sh : sous Windows, lance-le depuis Git Bash.
 
-**Publier une version** : mets à jour `version` dans `manifest.json` et `package.json`, commit, puis pousse un tag du même nom (`git tag 0.4.9 && git push origin 0.4.9`). L'action GitHub « Release » compile, lance les tests et publie `main.js`, `manifest.json` et `styles.css` : BRAT propose alors la mise à jour.
+**Publier une version** : mets à jour `version` dans `manifest.json` et `package.json`, commit, puis pousse un tag du même nom (`git tag 0.4.9 && git push origin 0.4.9`). L'action GitHub « Release » compile, lance les tests et publie `main.js`, `manifest.json` et `styles.css` : les appareils se mettent à jour tout seuls (BRAT aussi la propose). Change toujours de numéro de version quand tu copies un nouveau build dans un coffre, sinon les appareils ne se mettent pas d'accord sur `main.js`.
 
 **Page d'invitation** : servie par GitHub Pages depuis le dossier `docs/` de `master` (Settings → Pages → Deploy from a branch → `master` / `/docs`).
 
