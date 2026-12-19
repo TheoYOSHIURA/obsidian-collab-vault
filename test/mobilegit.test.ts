@@ -38,12 +38,14 @@ async function main() {
     fs.writeFileSync(`${phone}/b.md`, "note b\n");
 
     const errors: string[] = [];
+    const conflicts: string[] = [];
     const mk = (token = TOKEN) =>
       new MobileGit(
         { fs, http, dir: phone, token: () => token, author: () => ({ name: "Téléphone", email: "tel@t" }) },
         () => ({ commitMessage: "mobile: {{date}} ({{count}})", push: true, pullBeforePush: true }),
         () => {},
         (m: string) => errors.push(m),
+        l => conflicts.push(...l.map(c => c.path)),
       );
 
     check("mauvais jeton refusé", !(await MobileGit.checkAccess(http, URL, "faux")).ok);
@@ -92,7 +94,7 @@ async function main() {
     errors.length = 0;
     await g.sync(true);
     check("conflit : la version locale gagne", fs.readFileSync(`${phone}/b.md`, "utf8") === "conflit version téléphone\n");
-    check("conflit : signalé, puis poussé", errors.some(e => e.includes("conflit")) && sh("git show main:b.md", path.join(ROOT, "remote.git")) === "conflit version téléphone");
+    check("conflit : signalé, puis poussé", conflicts.includes("b.md") && !errors.length && sh("git show main:b.md", path.join(ROOT, "remote.git")) === "conflit version téléphone");
     check("pas d'erreur bloquante", g.lastError === null, g.lastError);
 
     // Panneau git

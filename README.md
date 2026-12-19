@@ -20,8 +20,19 @@ Tu peux utiliser **seulement la sauvegarde** (un coffre perso sauvegardé sur Gi
 ### Ce que ça fait
 - **Commit et push automatiques** 30 s après ta dernière modification.
 - **Pull toutes les 2 min**, et au démarrage d'Obsidian : tu récupères ce que les autres appareils ont envoyé.
-- En cas de conflit avec GitHub, la fusion garde ta version pour les lignes en conflit, pour que la sauvegarde ne reste jamais bloquée.
+- **En cas de conflit, rien n'est perdu** et la sauvegarde ne reste pas bloquée (voir [Conflits](#conflits)).
 - Les fichiers propres à chaque appareil ne sont **jamais versionnés** : `.obsidian/workspace.json`, `workspace-mobile.json` et les réglages du plugin (`data.json`, `base-*.json`). Le plugin les ajoute au `.gitignore` tout seul.
+
+### Conflits
+Quand un fichier a été modifié à deux endroits en même temps, les modifications sont fusionnées si elles ne se touchent pas. Sinon, **les deux versions sont gardées**, sur ordinateur comme sur téléphone :
+- ta version reste dans la note (avec les modifs de l'autre version ailleurs dans le texte), et l'autre version entière va dans une copie `Note (conflit GitHub <date>).md` à côté ;
+- une note supprimée d'un côté et modifiée de l'autre est gardée ;
+- les images et les PDF ne sont jamais mélangés : une copie de chaque ;
+- pour les réglages (`.obsidian`…), la version de l'appareil est gardée, sans copie.
+
+Une notification le signale. Le bouton **Voir** (ou la commande **« Voir les conflits »**, ou le panneau de sauvegarde git) affiche les deux versions : **Garder la version actuelle**, **Garder l'autre version** ou **Garder les deux**. La version écartée va dans la corbeille.
+
+Limite : une note renommée sur un appareil et modifiée sur un autre peut se retrouver en double sur téléphone (ancien et nouveau nom).
 
 ### Sur ordinateur (Windows, Mac, Linux)
 Palette de commandes → **« Collab Vault : Configurer git et la connexion GitHub »**. L'assistant vérifie chaque étape et propose un bouton quand quelque chose manque :
@@ -51,7 +62,7 @@ Réglages de Collab Vault → **« Ouvrir l'assistant »** : indique l'adresse d
 - Le jeton reste dans les réglages du plugin, sur le téléphone. Il n'est jamais versionné.
 
 ### Voir où en est la sauvegarde
-Icône « branche » du ruban, ou **« Afficher l'état de la sauvegarde git »** : état (à jour, en attente avec compte à rebours, erreur), qui sauvegarde, fichiers pas encore sur GitHub, historique (clic sur un commit → fichiers modifiés, lien GitHub). Boutons **Commit & push** et **Récupérer**.
+Icône « branche » du ruban, ou **« Afficher l'état de la sauvegarde git »** : état (à jour, en attente avec compte à rebours, erreur), qui sauvegarde, fichiers pas encore sur GitHub, historique (clic sur un commit → fichiers modifiés, lien GitHub). Boutons **Sauvegarder maintenant** et **Récupérer**.
 
 Les délais, le message de commit, le push automatique et la synchro au démarrage se règlent dans les réglages du plugin.
 
@@ -84,7 +95,7 @@ Les délais, le message de commit, le push automatique et la synchro au démarra
 ### Modifications hors ligne
 Chaque appareil garde la dernière version partagée des notes, hors git, dans `base-*.json`. En rejoignant une session après avoir modifié hors ligne (téléphone dans le métro, PC resté seul), il fait une fusion à trois, comme git :
 - les modifications des deux côtés sont gardées ;
-- si les deux ont modifié les mêmes lignes, la session garde sa version, et l'autre est conservée dans une copie `Note (conflit <nom> <date>).md`.
+- si les deux ont modifié les mêmes lignes, la session garde sa version, et l'autre est conservée dans une copie `Note (conflit <nom> <date>).md`, à comparer dans l'écran [Conflits](#conflits).
 
 ---
 

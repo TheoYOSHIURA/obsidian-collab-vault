@@ -21,6 +21,8 @@ import { obsidianFs, obsidianHttp } from "./obsfs";
 import { findGit, GitSetup, GitSetupModal } from "./gitsetup";
 import { GIT_VIEW, GitView } from "./gitview";
 import { NewVaultModal } from "./newvault";
+import { conflictMessage } from "./conflictfiles";
+import { ConflictsModal } from "./conflictview";
 import { BaseStore, Disk, isText, Session } from "./session";
 import { FileOp, TrysteroTransport } from "./transport";
 import { diskVersion, installLatest, newer, UpdateIO } from "./updater";
@@ -181,6 +183,7 @@ export default class CollabVault extends Plugin {
         this.refreshGitView(true);
       },
       (msg: string, auth: boolean) => this.gitError(msg, auth),
+      (list: { path: string; copy: string | null }[]) => this.announceConflicts(list),
     ] as const;
   }
 
@@ -228,12 +231,24 @@ export default class CollabVault extends Plugin {
 
   private lastAuthNotice = 0;
   private gitError(msg: string, auth: boolean) {
-    if (!auth) return void new Notice("Collab Vault : erreur git\n" + msg, 10000);
+    if (!auth) return void new Notice("Collab Vault : la sauvegarde a rencontré un problème.\n" + msg, 10000);
     if (Date.now() - this.lastAuthNotice < 10 * 60 * 1000) return; // pas de rafale
     this.lastAuthNotice = Date.now();
     this.noticeWithButton("Collab Vault : la sauvegarde ne peut pas se connecter à GitHub.", "Se connecter", () =>
       this.openGitSetup(),
     );
+  }
+
+  /** Deux versions gardées : on le dit clairement, avec un accès direct pour choisir. */
+  private announceConflicts(list: { path: string; copy: string | null }[]) {
+    const text = "Collab Vault : " + conflictMessage(list);
+    if (list.some(c => c.copy)) this.noticeWithButton(text, "Voir", () => this.openConflicts());
+    else new Notice(text, 15000);
+    this.refreshGitView();
+  }
+
+  openConflicts() {
+    new ConflictsModal(this.app, () => this.refreshGitView()).open();
   }
 
   noticeWithButton(text: string, label: string, onClick: () => void) {
@@ -553,6 +568,7 @@ export default class CollabVault extends Plugin {
           isBound: p => this.binder.isBound(p),
           onStructure: () => this.rebind(),
           onPeers: () => this.onPeersChanged(),
+          onConflicts: list => this.announceConflicts(list),
           log: (...a) => console.log("[collab-vault]", ...a),
         },
       );
@@ -894,10 +910,11 @@ export default class CollabVault extends Plugin {
         return true;
       },
     });
-    this.addCommand({ id: "git-view",name: "Afficher l'état de la sauvegarde git", callback: () => void this.openGitView() });
+    this.addCommand({ id: "git-view", name: "Afficher l'état de la sauvegarde git", callback: () => void this.openGitView() });
+    this.addCommand({ id: "conflicts", name: "Voir les conflits", callback: () => this.openConflicts() });
     this.addCommand({
       id: "sync-now",
-      name: "Commit & push maintenant",
+      name: "Sauvegarder maintenant",
       callback: () => {
         if (!this.git) return new Notice("Ce coffre n'est pas un dépôt git.");
         if (!this.isGitLeader()) return new Notice(`C'est ${this.session?.gitLeader()?.name} qui sauvegarde pendant la session.`);

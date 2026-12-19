@@ -3,7 +3,7 @@
 import { Buffer } from "buffer";
 import git, { TREE, Errors, type HttpClient } from "isomorphic-git";
 import { GitBase, GitSettings, GitInfo, Change, Commit } from "./git";
-import { merge3 } from "./session";
+import { Conflict, mergeTrees, ObjectStore } from "./treemerge";
 
 // isomorphic-git utilise Buffer, absent des WebView Android.
 (globalThis as any).Buffer ??= Buffer;
@@ -26,8 +26,9 @@ export class MobileGit extends GitBase {
     settings: () => GitSettings,
     onStatus: (s: string) => void,
     onError: (msg: string, auth: boolean) => void,
+    onConflicts?: (list: Conflict[]) => void,
   ) {
-    super(settings, onStatus, onError);
+    super(settings, onStatus, onError, onConflicts);
   }
 
   private get base() {
@@ -257,31 +258,55 @@ export class MobileGit extends GitBase {
     }
   }
 
-  /** Récupère le distant et fusionne. En cas de conflit sur une ligne, notre version (la session) gagne. */
+  private objects(): ObjectStore {
+    const { fs, dir } = this.o;
+    const o = { fs, dir, cache: this.cache };
+    return {
+      readTree: async oid => (await git.readTree({ ...o, oid })).tree,
+      readBlob: async oid => (await git.readBlob({ ...o, oid })).blob,
+      writeBlob: blob => git.writeBlob({ fs, dir, blob }),
+      writeTree: tree => git.writeTree({ fs, dir, tree: tree as any }),
+    };
+  }
+
+  /** Récupère le distant et fusionne. En cas de conflit, les deux versions sont gardées (voir treemerge.ts). */
   private async fetchAndMerge(branch: string) {
     const b = this.base;
+    const o = { fs: b.fs, dir: b.dir, cache: this.cache };
     this.set("git: pull…");
     await this.fetchBranch(branch);
-    const { behind } = await this.aheadBehind(branch);
-    if (!behind) return;
-    const author = this.o.author();
-    let conflicts = 0;
-    await git.merge({
-      fs: b.fs,
-      dir: b.dir,
-      cache: this.cache,
-      ours: branch,
-      theirs: `remotes/origin/${branch}`,
-      author,
-      message: `Fusion de origin/${branch}`,
-      mergeDriver: ({ contents: [base, ours, theirs] }) => {
-        const m = merge3(ours, base, theirs);
-        if (!m.clean) conflicts++;
-        return { cleanMerge: true, mergedText: m.clean ? m.text : ours };
-      },
-    });
-    await git.checkout({ ...b, ref: branch });
-    if (conflicts) this.onError(`conflit avec le dépôt distant (${conflicts} fichier(s)) : fusion faite en gardant la version de la session.`, false);
+    const { ahead, behind, remoteOid } = await this.aheadBehind(branch);
+    if (!behind || !remoteOid) return;
+    const ref = `refs/heads/${branch}`;
+    const ours = await git.resolveRef({ fs: b.fs, dir: b.dir, ref });
+    let target = remoteOid; // que des nouveautés côté GitHub : avance rapide
+    let conflicts: Conflict[] = [];
+    if (ahead) {
+      const [base] = await git.findMergeBase({ ...o, oids: [ours, remoteOid] });
+      const tree = async (oid: string) => (await git.readCommit({ ...o, oid })).commit.tree;
+      const merged = await mergeTrees(this.objects(), await tree(ours), base ? await tree(base) : null, await tree(remoteOid));
+      conflicts = merged.conflicts;
+      target = await git.commit({
+        ...o,
+        message: `Fusion de origin/${branch}`,
+        author: this.o.author(),
+        tree: merged.tree,
+        parent: [ours, remoteOid],
+        noUpdateBranch: true,
+      });
+    }
+    await git.writeRef({ fs: b.fs, dir: b.dir, ref, value: target, force: true });
+    try {
+      await git.checkout({ ...b, ref: branch });
+    } catch (e: any) {
+      // Une note a changé entre-temps : rien n'a été écrit. On revient en arrière, sinon la prochaine
+      // sauvegarde prendrait l'ancien disque pour une modif et annulerait celles des autres.
+      await git.writeRef({ fs: b.fs, dir: b.dir, ref, value: ours, force: true });
+      if (e?.code !== "CheckoutConflictError") throw e;
+      console.log("[collab-vault] récupération reportée : une note est en cours d'écriture");
+      return;
+    }
+    if (conflicts.length) this.onConflicts(conflicts);
   }
 
   protected doSync(alwaysPull: boolean) {

@@ -88,7 +88,7 @@ check "panneau git : v3 sans git" "$(has "$OUT3" "n'utilise pas git")$(has "$OUT
 c v2 'app.plugins.plugins["collab-vault"].settings.delaySeconds=30; return 1' >/dev/null
 typ v2 $'\nEn attente.' false; sleep 2
 OUT2=$(c v2 'const v=app.workspace.getLeavesOfType("collab-vault-git")[0].view; await v.refresh(); return v.contentEl.innerText')
-check "panneau git : fichier en attente + compte à rebours" "$(has "$OUT2" "Accueil.md")$(has "$OUT2" "Commit automatique dans")" "ouioui"
+check "panneau git : fichier en attente + compte à rebours" "$(has "$OUT2" "Accueil.md")$(has "$OUT2" "Sauvegarde automatique dans")" "ouioui"
 OUT1=$(c v1 'app.commands.executeCommandById("collab-vault:git-view"); await new Promise(r=>setTimeout(r,4000)); return app.workspace.getLeavesOfType("collab-vault-git")[0].view.contentEl.innerText')
 check "panneau git : invité voit qui sauvegarde" "$(has "$OUT1" "v2 sauvegarde la session")" "oui"
 c v2 'const v=app.workspace.getLeavesOfType("collab-vault-git")[0].view; v.contentEl.querySelector(".cv-commit-top").click(); await new Promise(r=>setTimeout(r,800)); return 1' >/dev/null

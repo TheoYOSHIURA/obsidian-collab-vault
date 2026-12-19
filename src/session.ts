@@ -66,6 +66,8 @@ export interface SessionHooks {
   /** Rôles / pairs ont changé. */
   onPeers(): void;
   log(...args: unknown[]): void;
+  /** Des notes modifiées des deux côtés ont été gardées en double. */
+  onConflicts?(list: { path: string; copy: string | null }[]): void;
 }
 
 export interface SessionOptions {
@@ -397,6 +399,7 @@ export class Session {
   private async materializeAll() {
     const base = (await this.opts.base?.load().catch(() => null)) ?? null;
     const stats = { written: 0, merged: 0, conflicts: 0, added: 0, removed: 0 };
+    const copies: { path: string; copy: string }[] = [];
     const paths = new Set([...this.files.keys(), ...(await this.disk.listText())]);
     for (const path of paths) {
       const ytext = this.files.get(path);
@@ -449,7 +452,9 @@ export class Session {
         } else {
           // Mêmes lignes modifiées des deux côtés : la session garde sa version,
           // la nôtre est conservée dans une copie.
-          const copy = conflictPath(path, this.opts.name);
+          let copy = conflictPath(path, this.opts.name);
+          for (let n = 2; this.files.has(copy) || paths.has(copy); n++) copy = conflictPath(path, this.opts.name, n);
+          copies.push({ path, copy });
           this.doc.transact(() => this.files.set(copy, new Y.Text(L)), DISK);
           await this.writeDisk(copy, L);
           await this.writeDisk(path, D);
@@ -461,6 +466,7 @@ export class Session {
     this.markSeeded();
     this.lastJoin = stats;
     this.hooks.log("session rejointe", stats);
+    if (copies.length) this.hooks.onConflicts?.(copies);
     void this.saveBase();
   }
 
@@ -658,14 +664,18 @@ export class Session {
 
 type AwChange = { added: number[]; updated: number[]; removed: number[] };
 
-/** Fusion à trois par lignes. Les modifications identiques des deux côtés ne sont pas des conflits. */
 /**
  * Au-delà, on ne fusionne pas ligne à ligne : diff3 est quadratique, et un gros fichier
  * généré (main.js d'un plugin, 45 000 lignes) bloquait le téléphone de longues minutes.
  */
 const MERGE_MAX_LINES = 4000;
 
-export function merge3(local: string, base: string, remote: string): { clean: boolean; text: string } {
+/**
+ * Fusion à trois par lignes. Les modifications identiques des deux côtés ne sont pas des conflits.
+ * En conflit (`clean: false`), `text` est la version distante ; avec `favorLocal`, c'est la fusion
+ * qui garde nos lignes aux endroits en conflit et les modifs distantes partout ailleurs.
+ */
+export function merge3(local: string, base: string, remote: string, favorLocal = false): { clean: boolean; text: string } {
   if (local === remote) return { clean: true, text: local };
   if (local === base) return { clean: true, text: remote };
   if (remote === base) return { clean: true, text: local };
@@ -685,20 +695,23 @@ export function merge3(local: string, base: string, remote: string): { clean: bo
   const lm = l.slice(pre, l.length - suf);
   const bm = b.slice(pre, b.length - suf);
   const rm = r.slice(pre, r.length - suf);
-  if (Math.max(lm.length, bm.length, rm.length) > MERGE_MAX_LINES) return { clean: false, text: remote };
+  if (Math.max(lm.length, bm.length, rm.length) > MERGE_MAX_LINES) return { clean: false, text: favorLocal ? local : remote };
   const regions = diff3Merge(lm, bm, rm, { excludeFalseConflicts: true });
-  if (regions.some(x => x.conflict)) return { clean: false, text: remote };
-  const mid = regions.flatMap(x => x.ok ?? []);
-  return { clean: true, text: [...l.slice(0, pre), ...mid, ...l.slice(l.length - suf)].join("\n") };
+  const clean = !regions.some(x => x.conflict);
+  if (!clean && !favorLocal) return { clean, text: remote };
+  const mid = regions.flatMap(x => x.ok ?? x.conflict?.a ?? []);
+  return { clean, text: [...l.slice(0, pre), ...mid, ...l.slice(l.length - suf)].join("\n") };
 }
 
-function conflictPath(path: string, who: string) {
-  const dot = path.lastIndexOf(".");
+/** Nom de la copie d'une version mise de côté (relu par conflictfiles.ts). `n` : numéro si le nom est déjà pris. */
+export function conflictPath(path: string, who: string, n = 1) {
+  const last = path.lastIndexOf(".");
+  const dot = last > path.lastIndexOf("/") + 1 ? last : path.length;
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}h${pad(d.getMinutes())}`;
-  const safe = who.replace(/[\\/:*?"<>|#^[\]]/g, "");
-  return `${path.slice(0, dot)} (conflit ${safe} ${stamp})${path.slice(dot)}`;
+  const safe = who.replace(/[\\/:*?"<>|#^[\]]/g, "").trim() || "appareil";
+  return `${path.slice(0, dot)} (conflit ${safe} ${stamp}${n > 1 ? " " + n : ""})${path.slice(dot)}`;
 }
 
 /** Remplace le contenu d'un Y.Text par `next` en ne touchant que la partie modifiée. */

@@ -1,6 +1,7 @@
 // Panneau latéral « Sauvegarde git » : état, fichiers pas encore envoyés, historique.
 import { ItemView, Notice, setIcon, TFile, WorkspaceLeaf } from "obsidian";
 import type CollabVault from "./main";
+import { listConflicts } from "./conflictview";
 import type { Change, GitInfo } from "./git";
 
 export const GIT_VIEW = "collab-vault-git";
@@ -88,6 +89,15 @@ export class GitView extends ItemView {
     setIcon(refreshBtn, "refresh-cw");
     refreshBtn.onclick = () => void this.refresh(true);
 
+    const conflicts = listConflicts(this.app).length;
+    if (conflicts) {
+      const box = el.createDiv("cv-card cv-conflict-alert");
+      box.createDiv({ cls: "cv-state cv-warn", text: `${conflicts} conflit${conflicts > 1 ? "s" : ""} à vérifier` });
+      box.createDiv({ cls: "cv-muted", text: "Les deux versions sont gardées. Choisis celle que tu veux." });
+      const b = box.createEl("button", { text: "Voir", cls: "mod-cta" });
+      b.onclick = () => p.openConflicts();
+    }
+
     const s = p.session;
     const leader = s?.seeded ? s.gitLeader() : undefined;
     if (!git) {
@@ -148,9 +158,8 @@ export class GitView extends ItemView {
     sync.setText(bits.join(" · "));
 
     const actions = card.createDiv("cv-actions");
-    const pushBtn = actions.createEl("button", { text: "Commit & push", cls: amLeader ? "mod-cta" : "" });
+    const pushBtn = actions.createEl("button", { text: "Sauvegarder maintenant", cls: amLeader ? "mod-cta" : "" });
     pushBtn.disabled = !amLeader;
-    if (!amLeader) pushBtn.title = "Pendant la session, seul le responsable git envoie les changements.";
     pushBtn.onclick = async () => {
       pushBtn.disabled = true;
       await p.git?.sync(true);
@@ -163,6 +172,9 @@ export class GitView extends ItemView {
       await p.git?.pull();
       await this.refresh(true);
     };
+
+    // En toutes lettres : une info-bulle est invisible sur téléphone.
+    if (!amLeader && leader) card.createDiv({ cls: "cv-muted", text: `Boutons inactifs : pendant la session, c'est ${leader.name} qui s'en charge.` });
 
     // --- fichiers pas encore sur GitHub
     const changesSec = this.section(el, `Pas encore sur GitHub (${pending})`, "upload-cloud");
@@ -234,7 +246,7 @@ export class GitView extends ItemView {
     const due = this.plugin.gitDueAt;
     if (due && this.plugin.isGitLeader()) {
       const sec = Math.max(0, Math.ceil((due - Date.now()) / 1000));
-      this.countdownEl.setText(`Commit automatique dans ${sec} s`);
+      this.countdownEl.setText(`Sauvegarde automatique dans ${sec} s`);
       this.countdownEl.show();
     } else this.countdownEl.hide();
   }

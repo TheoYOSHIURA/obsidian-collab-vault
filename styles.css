@@ -30,3 +30,20 @@
 .cv-git .cv-meta { padding-left: 20px; font-size: var(--font-ui-smaller); }
 .cv-git .cv-files { padding-left: 16px; }
 .cv-git .cv-link { display: inline-block; padding: 2px 4px; font-size: var(--font-ui-smaller); }
+.cv-git .cv-conflict-alert { margin-bottom: 8px; border-left: 3px solid var(--color-orange); }
+
+/* Écran « Conflits » */
+.cv-conflicts .cv-card { background: var(--background-secondary); border-radius: var(--radius-m); padding: 12px; margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.cv-conflicts .cv-conflict-title { font-weight: var(--font-semibold); font-size: var(--font-ui-large); overflow-wrap: anywhere; }
+.cv-conflicts .cv-muted { color: var(--text-muted); font-size: var(--font-ui-small); }
+.cv-conflicts .cv-version { background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); padding: 8px; }
+.cv-conflicts .cv-version-head { display: flex; justify-content: space-between; gap: 8px; font-weight: var(--font-semibold); font-size: var(--font-ui-small); margin-bottom: 4px; }
+.cv-conflicts .cv-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; }
+.cv-conflicts .cv-version img { max-width: 100%; max-height: 30vh; }
+.cv-conflicts .cv-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.cv-conflicts .cv-choices button { flex: 1 1 180px; min-height: 44px; height: auto; white-space: normal; }
+
+/* Téléphone : zones assez grandes pour le doigt */
+.is-mobile .cv-git .cv-file, .is-mobile .cv-git .cv-commit-top { min-height: 44px; align-items: center; }
+.is-mobile .cv-git .cv-actions button, .is-mobile .cv-git .cv-card button { min-height: 44px; }
+.is-mobile .cv-git .cv-link, .is-mobile .cv-conflicts .cv-link { padding: 10px 6px; }

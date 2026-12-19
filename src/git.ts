@@ -1,6 +1,8 @@
 // Sauvegarde git du coffre (ex-« Auto Git Sync »). Pendant une session, seul le
 // responsable git (le plus ancien membre qui a git) commit et push.
 // Modules Node chargés à la demande : ils n'existent pas sur Android/iOS.
+import { Conflict, mergeTrees, ObjectStore } from "./treemerge";
+
 const node = <T>(m: string): T => require(m);
 const cp = () => node<typeof import("child_process")>("child_process");
 const fsm = () => node<typeof import("fs")>("fs");
@@ -78,6 +80,8 @@ export abstract class GitBase {
     readonly settings: () => GitSettings,
     readonly onStatus: (s: string) => void,
     readonly onError: (msg: string, auth: boolean) => void,
+    /** Conflits résolus en gardant les deux versions. */
+    readonly onConflicts: (list: Conflict[]) => void = () => {},
   ) {}
 
   abstract isRepo(): Promise<boolean>;
@@ -178,8 +182,9 @@ export class Git extends GitBase {
     settings: () => GitSettings,
     onStatus: (s: string) => void,
     onError: (msg: string, auth: boolean) => void,
+    onConflicts?: (list: Conflict[]) => void,
   ) {
-    super(settings, onStatus, onError);
+    super(settings, onStatus, onError, onConflicts);
   }
 
   run(args: string[]): Promise<string> {
@@ -191,10 +196,49 @@ export class Git extends GitBase {
     return new Promise((resolve, reject) => {
       const env = { ...process.env, ...QUIET_ENV };
       cp().execFile(this.bin, args, { cwd: this.cwd, env, maxBuffer: 50 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
-        if (err) reject(new Error((stderr || stdout || err.message).trim()));
+        if (err) reject(Object.assign(new Error((stderr || stdout || err.message).trim()), { code: err.code }));
         else resolve(stdout);
       });
     });
+  }
+
+  /** Commande qui lit ou écrit des octets (images comprises). */
+  private runBytes(args: string[], input?: Uint8Array): Promise<Uint8Array> {
+    return new Promise((resolve, reject) => {
+      const env = { ...process.env, ...QUIET_ENV };
+      const child = cp().execFile(
+        this.bin,
+        args,
+        { cwd: this.cwd, env, maxBuffer: 200 * 1024 * 1024, windowsHide: true, encoding: "buffer" },
+        (err, stdout, stderr) => (err ? reject(new Error(stderr.toString().trim() || err.message)) : resolve(stdout)),
+      );
+      child.stdin?.on("error", () => {}); // git a déjà quitté : l'erreur utile est la sienne
+      child.stdin?.end(input);
+    });
+  }
+
+  private objects(): ObjectStore {
+    const text = (b: Uint8Array) => new TextDecoder().decode(b);
+    return {
+      readTree: async oid =>
+        text(await this.runBytes(["ls-tree", "-z", oid]))
+          .split("\0")
+          .filter(Boolean)
+          .map(l => {
+            const tab = l.indexOf("\t");
+            const [mode, type, id] = l.slice(0, tab).split(" ");
+            return { mode, type, oid: id, path: l.slice(tab + 1) };
+          }),
+      readBlob: oid => this.runBytes(["cat-file", "blob", oid]),
+      writeBlob: async data => text(await this.runBytes(["hash-object", "-w", "--stdin"], data)).trim(),
+      writeTree: async entries =>
+        text(
+          await this.runBytes(
+            ["mktree", "-z"],
+            new TextEncoder().encode(entries.map(e => `${e.mode} ${e.type} ${e.oid}\t${e.path}\0`).join("")),
+          ),
+        ).trim(),
+    };
   }
 
   /** Lecture seule, sans prendre de verrou (ne gêne pas un commit en cours). */
@@ -302,28 +346,48 @@ export class Git extends GitBase {
     await this.run(["fetch", "--quiet"]);
     if ((await this.run(["rev-list", "--count", "HEAD..@{u}"])) === "0") return; // rien de nouveau
     const ahead = await this.run(["rev-list", "--count", "@{u}..HEAD"]);
-    try {
-      // Que des nouveautés côté GitHub : avance rapide. Sinon : fusion (pas de réécriture de nos commits).
-      await this.run(ahead === "0" ? ["merge", "--ff-only", "--quiet", "@{u}"] : ["merge", "--no-edit", "--quiet", "@{u}"]);
-      return;
-    } catch (e: any) {
-      await this.run(["merge", "--abort"]).catch(() => {});
-      // Une note pas encore commitée serait écrasée : git refuse sans rien toucher. On réessaie
-      // au tour suivant, une fois la note commitée (la synchro commit avant de récupérer).
-      if (/would be overwritten|untracked working tree files/i.test(e.message)) {
-        console.log("[collab-vault] récupération reportée : une note est en cours d'écriture");
+    // Une note pas encore commitée serait écrasée : git refuse sans rien toucher. On réessaie
+    // au tour suivant, une fois la note commitée (la synchro commit avant de récupérer).
+    const postponed = (e: any) => {
+      if (!/would be overwritten|untracked working tree files/i.test(e.message)) return false;
+      console.log("[collab-vault] récupération reportée : une note est en cours d'écriture");
+      return true;
+    };
+    // Que des nouveautés côté GitHub : avance rapide. Sinon : fusion (pas de réécriture de nos commits).
+    if (ahead === "0" || !(await this.willConflict())) {
+      try {
+        await this.run(ahead === "0" ? ["merge", "--ff-only", "--quiet", "@{u}"] : ["merge", "--no-edit", "--quiet", "@{u}"]);
         return;
+      } catch (e: any) {
+        await this.run(["merge", "--abort"]).catch(() => {});
+        if (postponed(e)) return;
+        if (ahead === "0") throw e;
       }
-      console.warn("[collab-vault] fusion en conflit, on garde la version de la session", e);
     }
-    // Mêmes lignes modifiées des deux côtés : on garde notre version (notre disque = l'état de
-    // la session, le plus récent). Sinon la sauvegarde resterait bloquée.
+    // Modifié des deux côtés : on garde les deux versions (voir treemerge.ts). Le résultat est préparé
+    // à part, puis écrit d'un coup : jamais de « <<<<<<< » dans une note ouverte.
+    const [ours, theirs] = [await this.run(["rev-parse", "HEAD"]), await this.run(["rev-parse", "@{u}"])];
+    const base = (await this.run(["merge-base", ours, theirs]).catch(() => "")) || null;
+    const tree = (c: string) => this.run(["rev-parse", c + "^{tree}"]);
+    const merged = await mergeTrees(this.objects(), await tree(ours), base && (await tree(base)), await tree(theirs));
+    const name = await this.run(["rev-parse", "--abbrev-ref", "@{u}"]);
+    const commit = await this.run(["commit-tree", merged.tree, "-p", ours, "-p", theirs, "-m", `Fusion de ${name}`]);
     try {
-      await this.run(["merge", "--no-edit", "--quiet", "-X", "ours", "@{u}"]);
-      this.onError("conflit avec le dépôt distant : fusion faite en gardant la version de la session.", false);
+      await this.run(["merge", "--ff-only", "--quiet", commit]);
     } catch (e: any) {
-      await this.run(["merge", "--abort"]).catch(() => {});
-      throw new Error("pull impossible (conflit) : " + e.message);
+      if (postponed(e)) return;
+      throw e;
+    }
+    if (merged.conflicts.length) this.onConflicts(merged.conflicts);
+  }
+
+  /** La fusion aurait-elle des conflits ? Calculé sans toucher au disque (git ≥ 2.38, sinon on essaie). */
+  private async willConflict() {
+    try {
+      await this.run(["merge-tree", "--write-tree", "HEAD", "@{u}"]);
+      return false;
+    } catch (e: any) {
+      return e.code === 1;
     }
   }
 

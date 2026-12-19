@@ -53,9 +53,12 @@ async function main() {
   pc.edit("autre.md", "version PC\n");
   await sleep(200);
   P = makePeer(hub, "Tel", phoneDisk, { git: false, base: phoneBase });
+  const announced: { path: string; copy: string | null }[] = [];
+  P.hooks.onConflicts = l => announced.push(...l);
   await sleep(400);
   const copies = [...pc.files.keys()].filter(k => k.startsWith("autre (conflit Tel"));
   check("conflit : la session garde sa version", pc.files.get("autre.md") === "version PC\n" && phoneDisk.files.get("autre.md") === "version PC\n");
+  check("conflit : annoncé", P.lastJoin?.conflicts === 1 && announced.length === 1 && announced[0].copy === copies[0], announced);
   check("conflit : la version du téléphone est gardée dans une copie", copies.length === 1 && pc.files.get(copies[0]) === "version téléphone\n", copies);
 
   // Même modif des deux côtés (ex. git pull déjà fait par l'hôte) : pas de doublon
