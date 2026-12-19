@@ -185,9 +185,12 @@ export class GitSetup {
       const why = fill.err.trim() ? ` (${lastLine(fill.err)})` : "";
       return { ok: false, message: `La connexion n'a pas abouti${why}. Réessaie, ou vérifie qu'une fenêtre GitHub n'est pas restée derrière Obsidian.` };
     }
-    // Vérifie que ça marche, puis demande à git de mémoriser l'identifiant.
+    // Mémoriser AVANT de vérifier : `fill` n'enregistre rien, et checkAccess ne peut rien demander.
+    const remember = (op: "approve" | "reject") => run(this.bin, ["credential", op], { cwd: this.cwd, input: fill.out + "\n", quiet: true });
+    await remember("approve");
     const access = await this.checkAccess();
-    await run(this.bin, ["credential", access.ok ? "approve" : "reject"], { cwd: this.cwd, input: fill.out + "\n", quiet: true });
+    // On n'oublie l'identifiant que si GitHub le refuse (pas pour une simple panne de réseau).
+    if (access.needsLogin) await remember("reject");
     const user = fill.out.match(/^username=(.*)$/m)?.[1];
     return access.ok ? { ok: true, message: `Connecté${user ? ` en tant que ${user}` : ""}` } : access;
   }

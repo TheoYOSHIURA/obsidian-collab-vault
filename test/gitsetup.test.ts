@@ -2,6 +2,7 @@
 // Lancer : esbuild test/gitsetup.test.ts --bundle --platform=node --alias:obsidian=./test/obsidian-stub.ts --outfile=.build/gitsetup.cjs && node .build/gitsetup.cjs
 import { execFileSync } from "child_process";
 import * as fs from "fs";
+import * as http from "http";
 import * as os from "os";
 import * as path from "path";
 import { Git } from "../src/git";
@@ -167,6 +168,50 @@ async function main() {
   check(!fs.existsSync(`${e1}/.git/MERGE_HEAD`), "même note : rien de bloqué après la synchro suivante");
   check(git(bare, "rev-parse", "main") === git(e1, "rev-parse", "HEAD"), "même note : tout est envoyé");
   check(read(`${e1}/Locale.md`).includes("en cours de frappe"), "même note : notre version gardée");
+
+  // 9. Connexion : le faux gestionnaire d'identifiants se comporte comme Git Credential Manager
+  //    (il ne mémorise qu'au « store », et ne demande rien avec GCM_INTERACTIVE=never).
+  const store = path.join(root, "identifiant").replace(/\\/g, "/");
+  const helper = path.join(root, "helper.cjs").replace(/\\/g, "/");
+  fs.writeFileSync(
+    helper,
+    `const fs = require("fs"), store = ${JSON.stringify(store)}, op = process.argv[2];
+const input = fs.readFileSync(0, "utf8");
+if (op === "store") fs.writeFileSync(store, input);
+if (op === "erase") fs.rmSync(store, { force: true });
+if (op === "get") {
+  if (fs.existsSync(store)) process.stdout.write(fs.readFileSync(store, "utf8").match(/^(username|password)=.*$/gm).join("\\n") + "\\n");
+  else if (process.env.GCM_INTERACTIVE !== "never") process.stdout.write("username=moi\\npassword=jeton\\n");
+}
+`
+  );
+  git(bare, "update-server-info");
+  let status = 200; // réponse du serveur une fois identifié
+  const expected = "Basic " + Buffer.from("moi:jeton").toString("base64");
+  const server = http.createServer((req, res) => {
+    const file = path.join(bare, (req.url ?? "").split("?")[0].replace("/remote.git", ""));
+    if (req.headers.authorization !== expected) res.writeHead(401, { "WWW-Authenticate": 'Basic realm="test"' }).end();
+    else if (status !== 200) res.writeHead(status).end();
+    else if (!fs.existsSync(file)) res.writeHead(404).end();
+    else res.writeHead(200, { "Content-Type": "text/plain" }).end(fs.readFileSync(file));
+  });
+  await new Promise<void>(r => server.listen(0, "127.0.0.1", r));
+  const f = vault("f", {});
+  git(f, "init", "-q");
+  git(f, "remote", "add", "origin", `http://127.0.0.1:${(server.address() as any).port}/remote.git`);
+  git(f, "config", "credential.helper", ""); // ignore le vrai gestionnaire de l'ordinateur
+  git(f, "config", "--add", "credential.helper", `!node "${helper}"`);
+  const F = new GitSetup("git", f);
+  check(!!(await F.checkAccess()).needsLogin, "connexion : pas encore connecté");
+  const l1 = await F.login();
+  check(l1.ok && fs.existsSync(store), "connexion : réussie et mémorisée : " + l1.message);
+  check((await F.checkAccess()).ok, "connexion : toujours valable ensuite");
+  fs.rmSync(store, { force: true });
+  status = 403;
+  check(!(await F.login()).ok && !fs.existsSync(store), "connexion : identifiant refusé par GitHub, oublié");
+  status = 500;
+  check(!(await F.login()).ok && fs.existsSync(store), "connexion : panne du serveur, identifiant gardé");
+  server.close();
 
   if (!failed) fs.rmSync(root, { recursive: true, force: true });
   else console.log("dossier gardé : " + root);
