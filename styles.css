@@ -37,7 +37,7 @@
 .cv-conflicts .cv-conflict-title { font-weight: var(--font-semibold); font-size: var(--font-ui-large); overflow-wrap: anywhere; }
 .cv-conflicts .cv-muted { color: var(--text-muted); font-size: var(--font-ui-small); }
 .cv-conflicts .cv-version { background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); padding: 8px; }
-.cv-conflicts .cv-version-head { display: flex; justify-content: space-between; gap: 8px; font-weight: var(--font-semibold); font-size: var(--font-ui-small); margin-bottom: 4px; }
+.cv-conflicts .cv-version-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-weight: var(--font-semibold); font-size: var(--font-ui-small); margin-bottom: 4px; }
 .cv-conflicts .cv-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; }
 .cv-conflicts .cv-version img { max-width: 100%; max-height: 30vh; }
 .cv-conflicts .cv-choices { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -46,4 +46,4 @@
 /* Téléphone : zones assez grandes pour le doigt */
 .is-mobile .cv-git .cv-file, .is-mobile .cv-git .cv-commit-top { min-height: 44px; align-items: center; }
 .is-mobile .cv-git .cv-actions button, .is-mobile .cv-git .cv-card button { min-height: 44px; }
-.is-mobile .cv-git .cv-link, .is-mobile .cv-conflicts .cv-link { padding: 10px 6px; }
+.is-mobile .cv-git .cv-link, .is-mobile .cv-conflicts .cv-link { padding: 10px 6px; margin: -10px -6px; }
