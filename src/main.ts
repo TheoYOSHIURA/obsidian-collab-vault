@@ -15,8 +15,9 @@ import {
 } from "obsidian";
 import { EditorBinder } from "./editor";
 import { Git, GitBase } from "./git";
-import { MobileGit } from "./mobilegit";
+import { ignoredMatcher, MobileGit } from "./mobilegit";
 import { MobileGitSetupModal } from "./mobilesetup";
+import { isEmptyVault } from "./githubrepos";
 import { obsidianFs, obsidianHttp } from "./obsfs";
 import { findGit, GitSetup, GitSetupModal } from "./gitsetup";
 import { GIT_VIEW, GitView } from "./gitview";
@@ -314,6 +315,11 @@ export default class CollabVault extends Plugin {
     ).open();
   }
 
+  /** Coffre sans notes (la note d'accueil d'Obsidian mise à part). */
+  private isEmptyVault() {
+    return isEmptyVault(this.app.vault.getFiles().map(f => f.path));
+  }
+
   private async openMobileGitSetup() {
     const room = await this.readRoom();
     const s = this.settings;
@@ -323,11 +329,17 @@ export default class CollabVault extends Plugin {
       name: s.authorName || s.name,
       email: s.authorEmail,
       connected: !!this.git,
+      emptyVault: this.isEmptyVault(),
       save: async (v, onProgress) => {
         Object.assign(s, { mobileRepo: v.repo, githubToken: v.token, authorName: v.name, authorEmail: v.email });
         await this.saveData(s);
+        // Coffre neuf : sa note d'accueil ne part pas dans le dépôt, et ses réglages Obsidian par
+        // défaut (thème, plugins activés…) cèdent la place à ceux du dépôt, sauf ceux propres au téléphone.
+        const fresh = !this.git && this.isEmptyVault();
+        if (fresh) for (const f of this.app.vault.getFiles()) await this.app.vault.trash(f, true);
+        const own = ignoredMatcher(this.ignored());
         const mg = this.mobileGit();
-        await mg.connect(v.repo, onProgress);
+        await mg.connect(v.repo, onProgress, fresh ? f => !own(f) : undefined);
         await mg.ensureIgnored(this.ignored());
         this.git = null; // pour que reloadGit relance la session avec le rôle git
         await this.reloadGit();
@@ -380,6 +392,11 @@ export default class CollabVault extends Plugin {
         "Configurer la sauvegarde",
         () => this.openGitSetup(),
       );
+    } else if (!Platform.isDesktopApp && !this.git && this.isEmptyVault() && !this.settings.gitSetupOffered) {
+      // Téléphone, coffre vide : on propose tout de suite d'y récupérer un coffre depuis GitHub.
+      this.settings.gitSetupOffered = true;
+      await this.saveData(this.settings);
+      void this.openMobileGitSetup();
     } else if (this.git instanceof Git) {
       // Vérifie la connexion GitHub en arrière-plan (sans fenêtre).
       void new GitSetup(this.git.bin, this.cwd).checkAccess().then(r => {

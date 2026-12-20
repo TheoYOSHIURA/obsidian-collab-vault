@@ -4,6 +4,7 @@ import { Buffer } from "buffer";
 import git, { TREE, Errors, type HttpClient } from "isomorphic-git";
 import { GitBase, GitSettings, GitInfo, Change, Commit } from "./git";
 import { Conflict, mergeTrees, ObjectStore } from "./treemerge";
+import { isPluginRepo } from "./githubrepos";
 
 // isomorphic-git utilise Buffer, absent des WebView Android.
 (globalThis as any).Buffer ??= Buffer;
@@ -84,9 +85,12 @@ export class MobileGit extends GitBase {
    * Branche le coffre sur le dépôt SANS écraser les notes déjà présentes : l'historique
    * devient celui du dépôt, les fichiers locaux restent, ceux qui manquent sont récupérés.
    * Sur un coffre vide, c'est un clone.
+   *
+   * `takeRemote` : fichiers dont la version du dépôt remplace celle du coffre. Sert pour un coffre
+   * neuf, dont les réglages Obsidian par défaut ne doivent pas écraser ceux du dépôt.
    */
-  async connect(url: string, onProgress?: (s: string) => void): Promise<void> {
-    return this.guard(() => this.connectInner(url, onProgress));
+  async connect(url: string, onProgress?: (s: string) => void, takeRemote?: (path: string) => boolean): Promise<void> {
+    return this.guard(() => this.connectInner(url, onProgress, takeRemote));
   }
 
   /**
@@ -106,7 +110,7 @@ export class MobileGit extends GitBase {
     return ["main", "master"].find(h => heads.includes(h)) ?? heads[0];
   }
 
-  private async connectInner(url: string, onProgress?: (s: string) => void): Promise<void> {
+  private async connectInner(url: string, onProgress?: (s: string) => void, takeRemote?: (path: string) => boolean): Promise<void> {
     const b = this.base;
     if (isPluginRepo(url)) throw new Error(PLUGIN_REPO_MESSAGE);
     onProgress?.("Connexion au dépôt…");
@@ -138,10 +142,10 @@ export class MobileGit extends GitBase {
     await git.setConfig({ fs: b.fs, dir: b.dir, path: `branch.${branch}.merge`, value: `refs/heads/${branch}` });
     onProgress?.("Préparation des fichiers…");
     await this.mixedReset(oid);
-    // Fichiers du dépôt absents du coffre : on les récupère.
+    // Fichiers du dépôt absents du coffre (ou à reprendre du dépôt) : on les récupère.
     const missing: string[] = [];
     for (const f of await git.listFiles({ fs: b.fs, dir: b.dir, ref: oid })) {
-      if (!(await exists(b.fs, `${b.dir}/${f}`))) missing.push(f);
+      if (takeRemote?.(f) || !(await exists(b.fs, `${b.dir}/${f}`))) missing.push(f);
     }
     if (missing.length) {
       onProgress?.(`Récupération de ${missing.length} fichier(s)…`);
@@ -184,8 +188,8 @@ export class MobileGit extends GitBase {
       await fs.promises.writeFile(file, current + sep + "# Collab Vault : réglages propres à chaque machine\n" + missing.join("\n") + "\n", "utf8");
     }
     const tracked = await git.listFiles({ fs, dir }).catch(() => [] as string[]);
-    const globs = paths.map(p => new RegExp("^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*") + "$"));
-    for (const f of tracked) if (globs.some(g => g.test(f))) await git.remove({ fs, dir, filepath: f, cache: this.cache });
+    const ignored = ignoredMatcher(paths);
+    for (const f of tracked) if (ignored(f)) await git.remove({ fs, dir, filepath: f, cache: this.cache });
   }
 
   /** Ajoute au commit tout ce qui a changé (équivalent de `git add -A`). */
@@ -421,8 +425,15 @@ export class MobileGit extends GitBase {
   }
 }
 
-/** Adresse du dépôt du plugin, collée par erreur à la place de celle des notes. */
-const isPluginRepo = (url: string) => /\/obsidian-collab-vault(\.git)?\/?$/i.test(url.trim());
+/** Vrai si le fichier fait partie de la liste (motifs avec *, dossiers terminés par /). */
+export function ignoredMatcher(paths: string[]) {
+  const globs = paths.map(p => {
+    const re = p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*");
+    return new RegExp("^" + re + (p.endsWith("/") ? "" : "$"));
+  });
+  return (f: string) => globs.some(g => g.test(f));
+}
+
 const PLUGIN_REPO_MESSAGE =
   "L'adresse du dépôt est celle du plugin Collab Vault, pas celle de tes notes. Dans l'assistant git du téléphone " +
   "(réglages de Collab Vault), indique le dépôt GitHub qui contient les notes de ce coffre, puis relance la connexion.";

@@ -55,7 +55,9 @@ Bouton **dossier +** dans la barre latérale (ou commande **« Créer un nouveau
 ### Sur téléphone (Android, iPhone)
 Le programme `git` n'existe pas sur téléphone : le plugin utilise un git écrit en JavaScript (isomorphic-git) et un **jeton GitHub**.
 
-Réglages de Collab Vault → **« Ouvrir l'assistant »** : indique l'adresse du dépôt **qui contient tes notes** (pas celle du plugin), le jeton, ton nom et ton e-mail.
+Réglages de Collab Vault → **« Ouvrir l'assistant »** : colle le jeton, puis **choisis le dépôt de tes notes dans la liste** (le dépôt du plugin n'y figure pas). Ton nom et l'e-mail privé « noreply » de GitHub sont remplis d'après ton compte. Si la liste ne s'affiche pas, colle l'adresse du dépôt à la main.
+
+**Récupérer un coffre sur un nouveau téléphone** : crée un coffre vide, installe le plugin (voir plus bas) : l'assistant **« Récupérer un coffre depuis GitHub »** s'ouvre tout seul. Colle le jeton, choisis le dépôt, touche **« Télécharger mes notes »**. Les notes et les réglages Obsidian du dépôt (thème, plugins…) arrivent dans le coffre ; les réglages propres au téléphone (dont le jeton) restent sur le téléphone.
 
 - **Créer le jeton** : github.com → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token. « Repository access » : *Only select repositories* → le dépôt du coffre. « Permissions » : **Contents : Read and write**. Pour un dépôt d'organisation, choisis l'organisation comme « Resource owner ».
 - Le plugin relie le coffre au dépôt **sans écraser les notes déjà présentes** et récupère les fichiers manquants. Il utilise la branche par défaut du dépôt (`main`, `master`…).

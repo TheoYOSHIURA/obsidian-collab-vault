@@ -59,6 +59,25 @@ async function main() {
     const info0 = await g.info();
     check("connexion : seul a.md apparaît modifié", info0.changes.length === 1 && info0.changes[0].path === "a.md" && info0.changes[0].kind === "M", info0.changes);
 
+    // Coffre neuf : ses fichiers par défaut cèdent la place à ceux du dépôt, sauf ceux qu'on garde
+    {
+      const fresh = path.join(ROOT, "phone-fresh");
+      fs.mkdirSync(fresh);
+      fs.writeFileSync(`${fresh}/a.md`, "réglage par défaut du téléphone\n");
+      fs.writeFileSync(`${fresh}/b.md`, "à garder\n");
+      const gf = new MobileGit(
+        { fs, http, dir: fresh, token: () => TOKEN, author: () => ({ name: "Téléphone", email: "tel@t" }) },
+        () => ({ commitMessage: "m", push: true, pullBeforePush: true }),
+        () => {},
+        () => {},
+      );
+      await gf.connect(URL, undefined, f => f !== "b.md");
+      const remoteA = sh("git show main:a.md", path.join(ROOT, "remote.git"));
+      check("coffre neuf : version du dépôt reprise", fs.readFileSync(`${fresh}/a.md`, "utf8").trim() === remoteA);
+      check("coffre neuf : fichier exclu gardé", fs.readFileSync(`${fresh}/b.md`, "utf8") === "à garder\n");
+      check("coffre neuf : fichier manquant récupéré", fs.existsSync(`${fresh}/dossier/c.md`));
+    }
+
     await g.ensureIgnored([".obsidian/plugins/collab-vault/data.json", ".obsidian/plugins/collab-vault/base-*.json"]);
     await g.sync(true);
     check("push depuis le téléphone", sh("git log -1 --format=%an main", path.join(ROOT, "remote.git")) === "Téléphone");
