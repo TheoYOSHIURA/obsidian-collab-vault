@@ -342,8 +342,8 @@ export class Git extends GitBase {
    * ancienne version puis repart), qu'Obsidian recharge dans l'éditeur ouvert : un « rollback »
    * visible, que la session pouvait même envoyer aux autres.
    */
-  private async integrate() {
-    await this.run(["fetch", "--quiet"]);
+  private async integrate(fetched = false) {
+    if (!fetched) await this.run(["fetch", "--quiet"]);
     if ((await this.run(["rev-list", "--count", "HEAD..@{u}"])) === "0") return; // rien de nouveau
     const ahead = await this.run(["rev-list", "--count", "@{u}..HEAD"]);
     // Une note pas encore commitée serait écrasée : git refuse sans rien toucher. On réessaie
@@ -418,14 +418,46 @@ export class Git extends GitBase {
     await this.integrate();
   }
 
+  /** Fichiers qui changeraient vraiment dans un commit (après `git add -A`). */
+  private async stagedCount() {
+    return (await this.run(["diff", "--cached", "--name-only"])).split("\n").filter(Boolean).length;
+  }
+
+  /**
+   * Avant de commiter : si GitHub a avancé et qu'on n'a aucun commit en attente, on se place d'abord
+   * sur sa dernière version, et notre commit vient après (pas de commit « Fusion de… »). Nos modifs
+   * sont déjà dans l'index : si l'une touche un fichier changé là-bas, git refuse sans rien écrire
+   * et `integrate` fusionnera les deux après le commit.
+   */
+  private async advance() {
+    if ((await this.run(["rev-list", "--count", "HEAD..@{u}"])) === "0") return;
+    if ((await this.run(["rev-list", "--count", "@{u}..HEAD"])) !== "0") return;
+    await this.run(["-c", "merge.autoStash=false", "merge", "--ff-only", "--quiet", "@{u}"]).catch(() => {});
+  }
+
   protected async doSync(alwaysPull: boolean) {
     const s = this.settings();
     await this.run(["add", "-A"]);
-    const status = await this.run(["status", "--porcelain"]);
-    if (status) {
-      this.set("git: commit…");
-      await this.run(["commit", "-m", this.commitMessage(status.split("\n").length)]);
+    // Quoi de neuf sur GitHub ? Regardé avant de commiter. Hors ligne, on commite quand même.
+    let fetched = false;
+    let fetchError: unknown = null;
+    if (s.push && (alwaysPull || (s.pullBeforePush && (await this.stagedCount()))) && (await this.upstream())) {
+      this.set("git: pull…");
+      try {
+        await this.run(["fetch", "--quiet"]);
+        fetched = true;
+        await this.advance();
+      } catch (e) {
+        fetchError = e;
+      }
     }
+    // Compté après : si GitHub avait déjà le même changement, il n'y a plus rien à commiter.
+    const count = await this.stagedCount();
+    if (count) {
+      this.set("git: commit…");
+      await this.run(["commit", "-m", this.commitMessage(count)]);
+    }
+    if (fetchError) throw fetchError;
     if (!s.push) return;
     // Pas encore relié à GitHub : on garde les commits en local, sans erreur.
     if (!(await this.remoteUrl())) return;
@@ -448,7 +480,7 @@ export class Git extends GitBase {
     if (ahead !== "0" || alwaysPull) {
       if (s.pullBeforePush || alwaysPull) {
         this.set("git: pull…");
-        await this.integrate();
+        await this.integrate(fetched);
       }
       const aheadNow = await this.run(["rev-list", "--count", "@{u}..HEAD"]).catch(() => "1");
       if (aheadNow !== "0") {

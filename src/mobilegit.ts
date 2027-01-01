@@ -192,7 +192,7 @@ export class MobileGit extends GitBase {
     for (const f of tracked) if (ignored(f)) await git.remove({ fs, dir, filepath: f, cache: this.cache });
   }
 
-  /** Ajoute au commit tout ce qui a changé (équivalent de `git add -A`). */
+  /** Prépare tout ce qui a changé (équivalent de `git add -A`). Renvoie le nombre de fichiers différents du dernier commit. */
   private async stageAll(): Promise<number> {
     const b = this.base;
     const matrix = await git.statusMatrix({ fs: b.fs, dir: b.dir, cache: this.cache, filter: f => !f.startsWith(".git/") });
@@ -204,7 +204,8 @@ export class MobileGit extends GitBase {
       } else if (workdir !== stage) {
         await git.add({ fs: b.fs, dir: b.dir, filepath, cache: this.cache });
       }
-      if (!(head === 0 && workdir === 0)) n++;
+      // Identique au dernier commit (modif préparée puis annulée) : rien à commiter.
+      if (head !== workdir) n++;
     }
     return n;
   }
@@ -273,7 +274,11 @@ export class MobileGit extends GitBase {
     };
   }
 
-  /** Récupère le distant et fusionne. En cas de conflit, les deux versions sont gardées (voir treemerge.ts). */
+  /**
+   * Récupère le distant et fusionne. En cas de conflit, les deux versions sont gardées (voir treemerge.ts).
+   * Sans conflit, notre unique commit pas encore envoyé est replacé après ceux de GitHub : pas de
+   * commit « Fusion de… » pour une simple sauvegarde.
+   */
   private async fetchAndMerge(branch: string) {
     const b = this.base;
     const o = { fs: b.fs, dir: b.dir, cache: this.cache };
@@ -283,21 +288,28 @@ export class MobileGit extends GitBase {
     if (!behind || !remoteOid) return;
     const ref = `refs/heads/${branch}`;
     const ours = await git.resolveRef({ fs: b.fs, dir: b.dir, ref });
+    if (ours === remoteOid) return; // rien à fusionner
     let target = remoteOid; // que des nouveautés côté GitHub : avance rapide
     let conflicts: Conflict[] = [];
     if (ahead) {
       const [base] = await git.findMergeBase({ ...o, oids: [ours, remoteOid] });
       const tree = async (oid: string) => (await git.readCommit({ ...o, oid })).commit.tree;
-      const merged = await mergeTrees(this.objects(), await tree(ours), base ? await tree(base) : null, await tree(remoteOid));
+      const remoteTree = await tree(remoteOid);
+      const merged = await mergeTrees(this.objects(), await tree(ours), base ? await tree(base) : null, remoteTree);
       conflicts = merged.conflicts;
-      target = await git.commit({
-        ...o,
-        message: `Fusion de origin/${branch}`,
-        author: this.o.author(),
-        tree: merged.tree,
-        parent: [ours, remoteOid],
-        noUpdateBranch: true,
-      });
+      const mine = (await git.readCommit({ ...o, oid: ours })).commit;
+      const single = !conflicts.length && ahead === 1 && mine.parent.length === 1 && mine.parent[0] === base;
+      // Même changement des deux côtés : la version de GitHub suffit, pas de commit vide.
+      if (!single || merged.tree !== remoteTree) {
+        target = await git.commit({
+          ...o,
+          message: single ? mine.message : `Fusion de origin/${branch}`,
+          author: single ? mine.author : this.o.author(),
+          tree: merged.tree,
+          parent: single ? [remoteOid] : [ours, remoteOid],
+          noUpdateBranch: true,
+        });
+      }
     }
     await git.writeRef({ fs: b.fs, dir: b.dir, ref, value: target, force: true });
     try {

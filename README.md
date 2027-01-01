@@ -22,6 +22,7 @@ Tu peux utiliser **seulement la sauvegarde** (un coffre perso sauvegardé sur Gi
 - **Pull toutes les 2 min**, et au démarrage d'Obsidian : tu récupères ce que les autres appareils ont envoyé.
 - **En cas de conflit, rien n'est perdu** et la sauvegarde ne reste pas bloquée (voir [Conflits](#conflits)).
 - Les fichiers propres à chaque appareil ne sont **jamais versionnés** : `.obsidian/workspace.json`, `workspace-mobile.json` et les réglages du plugin (`data.json`, `base-*.json`). Le plugin les ajoute au `.gitignore` tout seul.
+- **Avant chaque commit**, le plugin regarde s'il y a vraiment un changement (sinon, pas de commit), puis si GitHub a avancé : il récupère d'abord les nouveautés et place ta sauvegarde après, sans commit « Fusion de… » quand c'est possible.
 
 ### Conflits
 Quand un fichier a été modifié à deux endroits en même temps, les modifications sont fusionnées si elles ne se touchent pas. Sinon, **les deux versions sont gardées**, sur ordinateur comme sur téléphone :
